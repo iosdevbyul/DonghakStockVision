@@ -8,7 +8,10 @@ from typing import Any
 
 from donghak_stock_vision.backtest.validation import require
 from donghak_stock_vision.models.llm_provider import ModelConfig
-from donghak_stock_vision.models.research_agent import decode_gemma_proposal, validate_gemma_proposal
+from donghak_stock_vision.models.research_agent import (
+    decode_gemma_proposal,
+    validate_gemma_proposal,
+)
 from donghak_stock_vision.storage.analysis import AnalysisStore
 from donghak_stock_vision.storage.autonomous_research import DB, clock
 from donghak_stock_vision.storage.gemma_research import LIMITS, MODEL, prompt_view, proposal_schema

@@ -691,6 +691,7 @@ class SkillAgent:
         events: list[dict[str, Any]] = []
         began = time.monotonic()
         self.audit = {"state": "rejected", "started_at": clock()}
+        self.inference_completed = False
 
         recovery_used = False
         context_retry_used = False
@@ -784,7 +785,10 @@ class SkillAgent:
                 wall_seconds=time.monotonic() - began,
                 metadata={
                     "inference_calls": sum(c.get("inference_calls", 0) for c in calls),
-                    "maximum_rss_kb": max((c.get("maximum_rss_kb") or 0 for c in calls), default=0),
+                    "maximum_rss_kb": max(
+                        (c["maximum_rss_kb"] for c in calls if c.get("maximum_rss_kb") is not None),
+                        default=None,
+                    ),
                     "inference_seconds": sum(c.get("inference_seconds") or 0 for c in calls),
                 },
             )

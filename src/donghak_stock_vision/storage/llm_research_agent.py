@@ -50,6 +50,7 @@ class LLMResearchAgent:
     def propose(self, view: dict[str, Any]) -> str:
         import shutil
 
+        self.inference_completed = False
         require(
             shutil.disk_usage(self.root).free >= 1024**3
             and sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file()) <= 512 * 1024**2,

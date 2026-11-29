@@ -197,6 +197,11 @@ def launch(
         if reason is None:
             reason = resource_reason(root, resource_probe())
         if reason is None:
+            try:
+                timeout = execution_budget(lease, timeout, margin)
+            except ValueError:
+                reason = "compute_lease_budget_insufficient"
+        if reason is None:
             with (logs / (attempt + ".log")).open("xb") as log:
                 os.chmod(log.name, 0o600)
                 began = time.monotonic()
@@ -239,6 +244,8 @@ def launch(
                 if group_exists(child.pid):
                     raise RuntimeError("compute_worker_group_exit_unverified")
                 finished = time.monotonic()
+                if reason is not None and code == 0:
+                    raise RuntimeError("compute_interrupted_worker_result_unverified")
         end_remaining = lease.remaining_seconds()
         if lease.expired or end_remaining <= 10:
             raise RuntimeError("compute_lease_release_unverified")
@@ -415,8 +422,8 @@ def run(
                     with closing(AnalysisStore(root / DB)) as store:
                         store.put("autonomous_selection", decision | dict(state="blocked_unload"))
                     break
-                # Inference has ended and model release was verified before this
-                # fresh training-resource check. No worker exists during inference.
+                # Inference completion and reservation admission are distinct.
+                # The worker acquires its own lease before starting.
                 paused = resource_reason(root, resource_probe())
                 if paused:
                     break
