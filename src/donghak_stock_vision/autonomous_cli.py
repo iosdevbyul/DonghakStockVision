@@ -55,6 +55,10 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "supervised-stop",
             "supervised-status",
             "supervised-worker",
+            "oof-register",
+            "oof-run",
+            "oof-report",
+            "oof-worker",
         ),
     )
     p.add_argument("--selection-policy", choices=("predeclared", "robust"), default="predeclared")
@@ -85,6 +89,40 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
 
 
 def run_command(args: argparse.Namespace) -> int:
+    if args.action.startswith("oof-"):
+        from donghak_stock_vision.storage import oof_research
+
+        if args.action == "oof-worker":
+            require(args.plan is not None and args.attempt is not None, "oof_worker_reference")
+            worker_entry(args.root, args.plan, args.attempt, consumer=oof_research.worker)
+            return 0
+        if args.action == "oof-register":
+            require(
+                args.request is not None
+                and args.request_pin_file is not None
+                and args.pins_root is not None,
+                "oof_registration_reference",
+            )
+            request = document(str(args.request))
+            require(digest(request) == read_pin(args.request_pin_file), "oof_request_pin")
+            oof_research.register(request, args.root, args.pins_root)
+            print(json.dumps({"state": "REGISTERED"}))
+            return 0
+        require(args.plan_pin_file is not None, "oof_plan_pin_required")
+        pin = read_pin(args.plan_pin_file)
+        if args.action == "oof-report":
+            require(args.report is not None and args.report.parent == args.root, "oof_report_path")
+            value = oof_research.report(args.root, pin)
+            write_new(args.report, FrozenJSON.freeze(value).payload_json)
+            print(
+                json.dumps(
+                    {"fits": len(value["models"]), "completed_horizons": len(value["results"])}
+                )
+            )
+            return 0
+        result = oof_research.run(args.root, pin)
+        print(json.dumps(result))
+        return int(result["state"] != "COMPLETE")
     if args.action.startswith("supervised-"):
         from donghak_stock_vision.storage import supervised_research
 

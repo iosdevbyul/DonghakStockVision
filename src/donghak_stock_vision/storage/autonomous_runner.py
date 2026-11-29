@@ -96,6 +96,7 @@ def launch(
     predictive_research: bool = False,
     autonomous_strategy: bool = False,
     supervised_research: bool = False,
+    oof_research: bool = False,
     timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     timeout = LIMITS["timeout_seconds"] if timeout_seconds is None else timeout_seconds
@@ -107,11 +108,18 @@ def launch(
                 predictive_research,
                 autonomous_strategy,
                 supervised_research,
+                oof_research,
             )
         )
         <= 1
         and not (
-            (failure_feedback or predictive_research or autonomous_strategy or supervised_research)
+            (
+                failure_feedback
+                or predictive_research
+                or autonomous_strategy
+                or supervised_research
+                or oof_research
+            )
             and gate
         )
         and 0 < timeout <= LIMITS["timeout_seconds"],
@@ -137,6 +145,7 @@ def launch(
         or predictive_research
         or autonomous_strategy
         or supervised_research
+        or oof_research
     ):
         for name in (
             "OPENAI_API_KEY",
@@ -161,6 +170,8 @@ def launch(
         if autonomous_strategy
         else "supervised-worker"
         if supervised_research
+        else "oof-worker"
+        if oof_research
         else "worker",
         "--root",
         str(root),
