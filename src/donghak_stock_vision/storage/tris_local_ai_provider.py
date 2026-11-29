@@ -112,7 +112,6 @@ class TrisLocalAIProvider:
             raise ValueError("llm_coordinator_unavailable") from error
         except LocalAIError as error:
             raise ValueError("llm_coordinator_outcome_unknown") from error
-        self.inference_completed = True
         headroom = (
             c.context_window - response.prompt_tokens
             if response.prompt_tokens is not None
@@ -149,6 +148,7 @@ class TrisLocalAIProvider:
             raise ValueError("llm_coordinator_incomplete_response")
         if headroom is None or headroom < c.max_output_tokens + 1:
             raise ValueError("llm_coordinator_context_headroom")
+        self.inference_completed = True
         return str(response.content)
 
     def close(self) -> None:

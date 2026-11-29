@@ -206,7 +206,7 @@ def test_finite_abc_real_fit_feedback_recovery_and_publication(
     root = tmp_path / "session"
     pins = tmp_path / "pins"
     pin = owner.prepare(req, root, pins)
-    monkeypatch.setattr(owner, "OllamaProvider", Backend)
+    monkeypatch.setattr(owner, "TrisLocalAIProvider", Backend)
     monkeypatch.setattr(
         "donghak_stock_vision.storage.gemma_research.process_resources",
         lambda: dict(verified=True, rss_kb=0),

@@ -6,9 +6,11 @@ import json
 import plistlib
 import socket
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tests.integration.test_real_market_dataset import (
@@ -263,6 +265,18 @@ def test_real_child_timeout_and_memory_watchdog(
 
     original = subprocess.Popen
 
+    @contextmanager
+    def reserve(workload: str) -> Iterator[Any]:
+        yield Mock(
+            request_id="fixture-lease", workload=workload, max_seconds=3600,
+            expired=False, remaining_seconds=Mock(return_value=3500.0),
+        )
+
+    client = Mock()
+    client.reserve_compute_lease.side_effect = reserve
+    monkeypatch.setattr(runner, "CoordinatorClient", lambda *a, **kw: client)
+    monkeypatch.setattr(runner, "resource_reason", lambda *a: None)
+
     def sleeper(args: Any, **kwargs: Any) -> Any:
         return original([sys.executable, "-c", "import time; time.sleep(20)"], **kwargs)
 
@@ -271,6 +285,7 @@ def test_real_child_timeout_and_memory_watchdog(
     monkeypatch.setitem(LIMITS, "timeout_seconds", 0.05)
     result = runner.launch(tmp_path, "unused", "timeout-test")
     assert result["reason"] == "worker_timeout" and result["returncode"] != 0
+    assert result["compute_reservation"]["release_confirmed"] is True
     monkeypatch.setitem(LIMITS, "timeout_seconds", 300)
     monkeypatch.setattr(runner, "_command", lambda args: str(2048 * 1024))
     result = runner.launch(tmp_path, "unused", "rss-test")
