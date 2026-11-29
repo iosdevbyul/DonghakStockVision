@@ -9,7 +9,11 @@ from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.models.linear import sigmoid
 
 
-def evaluate_metrics(labels: list[int], scores: list[float]) -> dict[str, Any]:
+def evaluate_metrics(
+    labels: list[int], scores: list[float], *, threshold: float = THRESHOLD
+) -> dict[str, Any]:
+    if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError("threshold must be in [0, 1]")
     if len(labels) != len(scores):
         raise ValueError("labels and scores must align")
     if any(type(y) is not int or y not in (0, 1) for y in labels):
@@ -17,9 +21,9 @@ def evaluate_metrics(labels: list[int], scores: list[float]) -> dict[str, Any]:
     if any(type(p) not in (int, float) or not 0 <= p <= 1 or not math.isfinite(p) for p in scores):
         raise ValueError("scores must be finite numbers in [0, 1]")
     positive_count = sum(labels)
-    tp = sum(y == 1 and p >= THRESHOLD for y, p in zip(labels, scores, strict=True))
-    fp = sum(y == 0 and p >= THRESHOLD for y, p in zip(labels, scores, strict=True))
-    fn = sum(y == 1 and p < THRESHOLD for y, p in zip(labels, scores, strict=True))
+    tp = sum(y == 1 and p >= threshold for y, p in zip(labels, scores, strict=True))
+    fp = sum(y == 0 and p >= threshold for y, p in zip(labels, scores, strict=True))
+    fn = sum(y == 1 and p < threshold for y, p in zip(labels, scores, strict=True))
     tn = len(labels) - tp - fp - fn
     reasons = {}
     precision = tp / (tp + fp) if tp + fp else None
@@ -63,7 +67,7 @@ def evaluate_metrics(labels: list[int], scores: list[float]) -> dict[str, Any]:
         "positive": positive_count,
         "negative": len(labels) - positive_count,
         "prevalence": statistics.mean(labels) if labels else None,
-        "threshold": THRESHOLD,
+        "threshold": threshold,
         "precision": precision,
         "recall": recall,
         "pr_auc_ap": ap,
