@@ -268,8 +268,11 @@ def test_real_child_timeout_and_memory_watchdog(
     @contextmanager
     def reserve(workload: str) -> Iterator[Any]:
         yield Mock(
-            request_id="fixture-lease", workload=workload, max_seconds=3600,
-            expired=False, remaining_seconds=Mock(return_value=3500.0),
+            request_id="fixture-lease",
+            workload=workload,
+            max_seconds=3600,
+            expired=False,
+            remaining_seconds=Mock(return_value=3500.0),
         )
 
     client = Mock()

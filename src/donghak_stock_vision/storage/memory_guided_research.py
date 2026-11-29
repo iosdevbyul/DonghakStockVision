@@ -26,11 +26,11 @@ from donghak_stock_vision.storage.autonomous_research import (
 from donghak_stock_vision.storage.autonomous_runner import run as run_worker
 from donghak_stock_vision.storage.gemma_research import prompt_view, proposal_schema
 from donghak_stock_vision.storage.krx_backfill import read_pin, write_new
-from donghak_stock_vision.storage.tris_local_ai_provider import TrisLocalAIProvider
 from donghak_stock_vision.storage.llm_research_agent import LLMResearchAgent
 from donghak_stock_vision.storage.real_market_dataset import document
 from donghak_stock_vision.storage.real_market_training import _quiescent
 from donghak_stock_vision.storage.research_resources import lock
+from donghak_stock_vision.storage.tris_local_ai_provider import TrisLocalAIProvider
 
 VERSION = "memory_guided_session_v1"
 CAMPAIGN_VERSION = "memory_guided_session_v2"
