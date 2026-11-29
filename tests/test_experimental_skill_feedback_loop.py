@@ -6,6 +6,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from donghak_stock_vision.models.llm_provider import ModelConfig
 from donghak_stock_vision.storage.analysis import AnalysisStore
 from donghak_stock_vision.storage.autonomous_research import DB
@@ -99,3 +101,70 @@ def test_agent_revises_after_measured_failure_and_success(tmp_path: Path) -> Non
     assert prompts[5]["feedback"][1]["quality"] == "improvement"
     with closing(AnalysisStore(tmp_path / DB)) as store:
         assert len(store.all("experimental_skill_proposal")) == 3
+
+
+def test_resource_headroom_retries_without_discarding_hypothesis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with closing(AnalysisStore(tmp_path / DB)):
+        pass
+    delays: list[float] = []
+    monkeypatch.setattr(
+        "donghak_stock_vision.storage.experimental_skill_agent.time.sleep", delays.append
+    )
+    calls = 0
+
+    def answer(prompt: str, schema: dict[str, Any]) -> str:
+        nonlocal calls
+        calls += 1
+        if calls in (2, 3):
+            raise ValueError("llm_loading_headroom")
+        result: dict[str, Any] = dict(index=0, reason="test change")
+        if "metric" in schema["properties"]:
+            result["metric"] = "mean_ap"
+        return json.dumps(result)
+
+    agent = SkillAgent(tmp_path, lambda: ScriptedProvider(answer))
+    chosen = agent.propose(
+        dict(
+            version="research_agent_view_v1",
+            goal={"label_version": "H1"},
+            dataset_version="test",
+            history=[measured(candidate("reference", 1), 0.5)],
+            candidates=[candidate("a", 2)],
+        )
+    )
+    assert chosen == "a"
+    assert calls == 4
+    assert delays == [15, 30]
+    assert len(agent.audit["resource_retries"]) == 2
+    assert agent.audit["state"] == "accepted"
+
+
+def test_resource_headroom_recovery_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with closing(AnalysisStore(tmp_path / DB)):
+        pass
+    delays: list[float] = []
+    monkeypatch.setattr(
+        "donghak_stock_vision.storage.experimental_skill_agent.time.sleep", delays.append
+    )
+
+    def answer(prompt: str, schema: dict[str, Any]) -> str:
+        raise ValueError("llm_loading_headroom")
+
+    agent = SkillAgent(tmp_path, lambda: ScriptedProvider(answer))
+    with pytest.raises(ValueError, match="skill_proposal_rejected"):
+        agent.propose(
+            dict(
+                version="research_agent_view_v1",
+                goal={"label_version": "H1"},
+                dataset_version="test",
+                history=[measured(candidate("reference", 1), 0.5)],
+                candidates=[candidate("a", 2)],
+            )
+        )
+    assert delays == [15, 30, 60]
+    assert agent.audit["reason"] == "llm_loading_headroom"
+    assert len(agent.audit["calls"]) == 4

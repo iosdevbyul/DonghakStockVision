@@ -692,6 +692,7 @@ class SkillAgent:
 
         recovery_used = False
         context_retry_used = False
+        resource_retries = 0
 
         def generate_once(prompt: str, schema: dict[str, Any]) -> str:
             provider = self.factory()
@@ -710,24 +711,36 @@ class SkillAgent:
                     calls.append(dict(provider.metadata))
 
         def generate(prompt: str, schema: dict[str, Any]) -> str:
-            nonlocal recovery_used, context_retry_used
-            try:
-                return generate_once(prompt, schema)
-            except ValueError as error:
-                if (
-                    str(error) == "llm_context_headroom_insufficient"
-                    and self.unloaded
-                    and not context_retry_used
-                ):
-                    context_retry_used = True
-                    self.audit["context_compaction_retry"] = True
-                    return generate_once(compact_retry(prompt), schema)
-                if str(error) != "llm_resident_identity" or not self.unloaded or recovery_used:
-                    raise
-                recovery_used = True
-                self.audit["resident_identity_retry"] = True
-                time.sleep(1)
-                return generate_once(prompt, schema)
+            nonlocal recovery_used, context_retry_used, resource_retries
+            while True:
+                try:
+                    return generate_once(prompt, schema)
+                except ValueError as error:
+                    reason = str(error)
+                    # This exact provider error precedes any model-loading request.
+                    # Every retry must pass the original resource and identity checks.
+                    if reason == "llm_loading_headroom" and resource_retries < 3:
+                        delay = (15, 30, 60)[resource_retries]
+                        resource_retries += 1
+                        self.audit.setdefault("resource_retries", []).append(
+                            dict(reason=reason, delay_seconds=delay)
+                        )
+                        time.sleep(delay)
+                        continue
+                    if (
+                        reason == "llm_context_headroom_insufficient"
+                        and self.unloaded
+                        and not context_retry_used
+                    ):
+                        context_retry_used = True
+                        self.audit["context_compaction_retry"] = True
+                        prompt = compact_retry(prompt)
+                        continue
+                    if reason != "llm_resident_identity" or not self.unloaded or recovery_used:
+                        raise
+                    recovery_used = True
+                    self.audit["resident_identity_retry"] = True
+                    time.sleep(1)
 
         try:
             with closing(ReadOnlyAnalysisStore(self.root / DB)) as read_store:
