@@ -359,6 +359,7 @@ def test_rule_mode_requires_compute_reservation(
     study: tuple[Path, Path, str, Path, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, _, pin, _, _ = study
+
     def unavailable(*args: Any, **kwargs: Any) -> Any:
         raise ValueError("compute_reservation_unavailable")
 
