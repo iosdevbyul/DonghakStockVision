@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "httpx>=0.28,<0.29",
+  "tris-local-ai @ git+https://github.com/iosdevbyul/TrisLocalAI.git@3596d6e6a89a79f6ae22ec2ed8149913d52ad281",
   "python-dotenv>=1.1,<2",
   "tzdata>=2025.2; sys_platform == 'win32'",
 ]
@@ -27,6 +28,9 @@ dsv-portfolio-publication = "donghak_stock_vision.portfolio_publication_cli:main
 dsv-api-export = "donghak_stock_vision.api_export_cli:main"
 dsv-research-lab-export = "donghak_stock_vision.research_lab_export_cli:main"
 dsv-operational-verify = "donghak_stock_vision.operational_verification_cli:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/donghak_stock_vision"]
@@ -54,5 +58,5 @@ addopts = "-ra -m 'not live'"
 markers = ["live: explicit opt-in network test requiring explicit provider approval"]
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "threadpoolctl", "boto3.*", "botocore.*"]
+module = ["sklearn.*", "threadpoolctl", "boto3.*", "botocore.*", "tris_local_ai", "tris_local_ai.*"]
 ignore_missing_imports = true
