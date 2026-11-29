@@ -1,6 +1,7 @@
 """Finite OOF generation from the existing R3 historical sources and model owners."""
 
 import json
+import os
 import statistics
 import sys
 import time
@@ -131,6 +132,8 @@ def register(request: dict[str, Any], root: Path, pins: Path) -> str:
     root.mkdir(mode=0o700)
     (root / "models").mkdir(mode=0o700)
     pins.mkdir(mode=0o700)
+    fd = os.open(root / DB, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
     input_ids = {h: _put(root, "oof_input", v) for h, v in inputs.items()}
     config = {
         str(h): dict(
@@ -203,6 +206,10 @@ def _fit(
         "oof_training_label_not_available",
     )
     if prior is not None:
+        require(
+            prior["config"] == config and prior["training_population"] == design.population(train),
+            "oof_checkpoint_exact_binding",
+        )
         path = root / prior["checkpoint"]
         require(_file_sha256(path) == prior["model_id"], "oof_checkpoint_integrity")
         model = (
@@ -633,15 +640,91 @@ def run(root: Path, pin: str) -> dict[str, Any]:
 
 def report(root: Path, pin: str) -> dict[str, Any]:
     plan = _plan(root, pin)
+    models = _records(root, "oof_checkpoint")
+    results = _records(root, "oof_result")
+    trials = _records(root, "predictive_research_trial")
+    rows = _records(root, "predictive_research_rows")
+    folds = _records(root, "oof_fold_scores")
+    registrations = {}
+    by_identity = {m["identity"]: m for m in models.values()}
+    require(len(by_identity) == len(models), "oof_duplicate_checkpoint")
+    for model in models.values():
+        path = root / model["checkpoint"]
+        require(
+            path.resolve() == path
+            and path.parent == root / "models"
+            and _file_sha256(path) == model["model_id"],
+            "oof_checkpoint_integrity",
+        )
+    for fold in folds.values():
+        checkpoint = by_identity[fold["identity"]]
+        require(
+            len({r["sample_id"] for r in fold["rows"]}) == len(fold["rows"])
+            and all(
+                r["fold_id"] == fold["fold_id"]
+                and r["model_id"] == checkpoint["model_id"]
+                and r["checkpoint_sha256"] == checkpoint["model_id"]
+                and r["training_population"] == checkpoint["training_population"]
+                and r["study_plan_id"] == pin
+                and r["purged"]
+                and r["embargo_verified"]
+                for r in fold["rows"]
+            ),
+            "oof_score_lineage",
+        )
+    for result in results.values():
+        model = by_identity[result["identity"]]
+        trial = trials[result["trial_id"]]
+        require(
+            trial["model_id"] == model["model_id"]
+            and trial["rows_id"] == result["rows_id"]
+            and rows[result["rows_id"]]["experiment_id"] == model["identity"]
+            and all(k in by_identity for k in result["fold_components"]),
+            "oof_result_model_binding",
+        )
+        payload = json.loads((root / model["checkpoint"]).read_text())
+        require(
+            payload["features"] == list(design.ROLES)
+            and payload["classes"] == [0, 1]
+            and payload["coefficient"] == result["coefficients"]
+            and payload["intercept"] == result["intercept"]
+            and payload["n_train"] == result["meta_training_rows"],
+            "oof_meta_readback",
+        )
+        config = dict(
+            version="oof_stacking_offline_contract_v1",
+            plan_id=pin,
+            horizon=result["horizon"],
+            meta_experiment_id=result["identity"],
+            meta_checkpoint_sha256=model["model_id"],
+            meta_features=list(design.ROLES),
+            components=[
+                {
+                    k: result["final_components"][role][k]
+                    for k in ("experiment_id", "sha256", "lineage")
+                }
+                for role in design.ROLES
+            ],
+            coefficients=payload["coefficient"],
+            intercept=payload["intercept"],
+            standardization=result["standardization"],
+            training_population=trial["training_population"],
+            fold_experiment_ids=result["fold_components"],
+            r5_eligible=False,
+            **r3.FLAGS,
+        )
+        registrations[str(result["horizon"])] = config | {"configuration_sha256": digest(config)}
     return dict(
         plan_id=pin,
         plan=plan,
         audits=_records(root, "oof_audit"),
         fit_reservations=len(_records(root, "oof_fit_started")),
-        models=_records(root, "oof_checkpoint"),
-        fold_scores=_records(root, "oof_fold_scores"),
-        results=_records(root, "oof_result"),
-        trials=_records(root, "predictive_research_trial"),
-        predictions=_records(root, "predictive_research_rows"),
+        models=models,
+        fold_scores=folds,
+        results=results,
+        trials=trials,
+        predictions=rows,
+        r5_registration="stacking_requires_a_separate_contract",
+        offline_stacking=registrations,
         **r3.FLAGS,
     )
