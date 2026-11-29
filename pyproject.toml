@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "httpx>=0.28,<0.29",
-  "tris-local-ai @ git+https://github.com/iosdevbyul/TrisLocalAI.git@3596d6e6a89a79f6ae22ec2ed8149913d52ad281",
+  "tris-local-ai @ git+https://github.com/iosdevbyul/TrisLocalAI.git@ed22d3c04a3acf31d0d87dc791ea3cc3962c72fe",
   "python-dotenv>=1.1,<2",
   "tzdata>=2025.2; sys_platform == 'win32'",
 ]

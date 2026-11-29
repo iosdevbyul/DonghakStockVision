@@ -19,12 +19,13 @@ from tris_local_ai.coordinator import CoordinatorClient
 
 from donghak_stock_vision.models.llm_provider import ModelConfig
 
-TRIS_LOCAL_AI_REVISION = "3596d6e6a89a79f6ae22ec2ed8149913d52ad281"
+TRIS_LOCAL_AI_REVISION = "ed22d3c04a3acf31d0d87dc791ea3cc3962c72fe"
 REQUIRED_CAPABILITIES = {
     "options",
     "think",
     "response_metadata",
     "external_compute_reservation",
+    "compute_reservation_lease",
     "execution_policy",
     "model_identity",
     "execution_timeout",
