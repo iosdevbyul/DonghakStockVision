@@ -471,3 +471,13 @@ def recover(root: Path, digest: str) -> bool:
         return unloaded
     finally:
         backend.close()
+
+
+def pending_requests(root: Path) -> bool:
+    """Do not replay an interrupted legacy request or unload a shared model."""
+    from donghak_stock_vision.storage.analysis import ReadOnlyAnalysisStore
+
+    with closing(ReadOnlyAnalysisStore(root / DB)) as store:
+        finished = {v["request_id"] for _, v in store.all("gemma_proposal")}
+        recovered = {v["request_id"] for _, v in store.all("gemma_recovery")}
+        return any(key not in finished | recovered for key, _ in store.all("gemma_request"))

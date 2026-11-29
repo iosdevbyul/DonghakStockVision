@@ -36,9 +36,9 @@ REQUIRED_CAPABILITIES = {
 class TrisLocalAIProvider:
     """Preserve the research request while leaving execution control to the service."""
 
-    def __init__(
-        self, config: ModelConfig, client: CoordinatorClient | None = None
-    ) -> None:
+    coordinated = True
+
+    def __init__(self, config: ModelConfig, client: CoordinatorClient | None = None) -> None:
         self.config = config
         self.client = (
             client

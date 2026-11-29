@@ -381,10 +381,10 @@ def run(
             parent_experiment = choice["parent_experiment"]
             if agent != "rule":
                 if agent == "gemma4":
-                    from donghak_stock_vision.storage.gemma_research import recover
+                    from donghak_stock_vision.storage.gemma_research import pending_requests
 
-                    if not recover(root, plan["agent_model_digest"]):
-                        paused = "gemma_release_unverified"
+                    if pending_requests(root):
+                        paused = "gemma_previous_request_unresolved"
                         break
                 selected_factory = legacy_gemma if agent_factory is None else agent_factory
                 gemma = selected_factory(root, plan)
@@ -398,12 +398,15 @@ def run(
                         reason=str(error),
                         request_id=gemma.audit.get("request_id"),
                     )
-                if strict_agent and decision["state"] == "fallback":
+                coordinated = getattr(gemma, "coordinated", False) is True
+                if (strict_agent or coordinated) and decision["state"] == "fallback":
                     with closing(AnalysisStore(root / DB)) as store:
                         store.put("autonomous_selection", decision | dict(state="rejected"))
                     paused = "research_agent_proposal_rejected"
                     break
-                if not gemma.unloaded:
+                if not gemma.unloaded and not (
+                    coordinated and getattr(gemma, "inference_completed", False) is True
+                ):
                     paused = (
                         "llm_release_unverified"
                         if agent == "managed"
@@ -417,21 +420,6 @@ def run(
                 paused = resource_reason(root, resource_probe())
                 if paused:
                     break
-            if plan["version"] in (
-                "autonomous_plan_v2",
-                "autonomous_plan_v3",
-                "autonomous_plan_v4",
-                "autonomous_plan_v5",
-                "autonomous_plan_v6",
-            ):
-                # Covers rule mode after an orphaned Gemma process, including a
-                # different study. Never start a learner alongside a resident LLM.
-                from donghak_stock_vision.storage.gemma_research import process_resources
-
-                resident = process_resources()
-                if not resident["verified"] or resident["rss_kb"] >= 256 * 1024:
-                    paused = "ollama_release_resources_unverified"
-                    break
             chosen = next(c for c in view["candidates"] if c["experiment_id"] == selected)
             choice = chosen | dict(
                 selection_reason="llm_validated_proposal"
@@ -441,7 +429,7 @@ def run(
                 else choice["selection_reason"],
                 parent_experiment=parent_experiment,
             )
-            decision.update(experiment_id=selected, training_started_after_unload=True)
+            decision.update(experiment_id=selected, compute_reservation_required=True)
             with closing(AnalysisStore(root / DB)) as store:
                 store.put("autonomous_selection", decision)
             selections.append(decision)

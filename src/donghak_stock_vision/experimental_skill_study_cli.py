@@ -19,7 +19,7 @@ from donghak_stock_vision.storage.experimental_skill_agent import (
     historical_experiences,
     hypothesis_feedback,
 )
-from donghak_stock_vision.storage.llm_providers import OllamaProvider
+from donghak_stock_vision.storage.tris_local_ai_provider import TrisLocalAIProvider
 from donghak_stock_vision.storage.memory_guided_research import (
     VERSION,
     arm_root,
@@ -117,7 +117,7 @@ def _compare(
                 count = len(store.all("llm_proposal"))
             if len(done) >= effective_budget or count >= effective_budget:
                 break
-            agent = SkillAgent(target, lambda: OllamaProvider(config), adaptive=adaptive)
+            agent = SkillAgent(target, lambda: TrisLocalAIProvider(config), adaptive=adaptive)
 
             def agent_factory(
                 _root: Path, _plan: dict[str, Any], current: SkillAgent = agent

@@ -14,6 +14,7 @@ from donghak_stock_vision.backtest.validation import require
 from donghak_stock_vision.models.llm_provider import LLMProvider, ModelConfig
 from donghak_stock_vision.storage.gemma_research import Ollama, process_resources
 from donghak_stock_vision.storage.research_resources import probe
+from donghak_stock_vision.storage.tris_local_ai_provider import TrisLocalAIProvider
 
 
 class OllamaProvider:
@@ -345,7 +346,7 @@ class ProviderFactory:
 
     def create(self, config: ModelConfig) -> LLMProvider:
         if config.provider_id == "ollama":
-            return OllamaProvider(config, self.transport)
+            return TrisLocalAIProvider(config) if self.transport is None else OllamaProvider(config, self.transport)
         return OpenAICompatibleProvider(config, self.credential, self.transport)
 
 

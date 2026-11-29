@@ -683,6 +683,8 @@ class SkillAgent:
         self.factory = factory
         self.audit: dict[str, Any] = {}
         self.unloaded = False
+        self.coordinated = False
+        self.inference_completed = False
 
     def propose(self, view: dict[str, Any]) -> str:
         calls: list[dict[str, Any]] = []
@@ -697,10 +699,13 @@ class SkillAgent:
         def generate_once(prompt: str, schema: dict[str, Any]) -> str:
             provider = self.factory()
             self.unloaded = False
+            self.coordinated = getattr(provider, "coordinated", False) is True
             try:
                 response = provider.generate(prompt, schema)
                 self.unloaded = provider.unloaded
-                if not self.unloaded:
+                if not self.unloaded and not (
+                    self.coordinated and getattr(provider, "inference_completed", False)
+                ):
                     raise ValueError("skill_unload_unverified")
                 return response
             finally:
@@ -717,6 +722,8 @@ class SkillAgent:
                     return generate_once(prompt, schema)
                 except ValueError as error:
                     reason = str(error)
+                    if self.coordinated:
+                        raise
                     # This exact provider error precedes any model-loading request.
                     # Every retry must pass the original resource and identity checks.
                     if reason == "llm_loading_headroom" and resource_retries < 3:
@@ -762,6 +769,7 @@ class SkillAgent:
                 self.audit["adaptive_decision"] = decision
             proposal, trace = select_with_skills(view, generate, events=events, grounded=True)
             self.audit.update(state="accepted", proposal=proposal, trace=trace)
+            self.inference_completed = True
             return str(proposal["experimentId"])
         except Exception as error:
             self.audit.update(reason=str(error)[:200], error_type=type(error).__name__)
@@ -769,6 +777,8 @@ class SkillAgent:
         finally:
             self.audit.update(
                 unloaded=self.unloaded,
+                inference_completed=self.inference_completed,
+                coordinated=self.coordinated,
                 calls=calls,
                 events=events,
                 wall_seconds=time.monotonic() - began,

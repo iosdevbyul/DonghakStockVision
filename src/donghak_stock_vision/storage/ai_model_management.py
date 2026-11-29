@@ -245,7 +245,7 @@ class ModelManagement:
             reason = None
             try:
                 agent.propose(contract_probe())
-                valid = agent.unloaded
+                valid = agent.unloaded or (agent.coordinated and agent.inference_completed)
             except ValueError as error:
                 reason = (
                     str(error)

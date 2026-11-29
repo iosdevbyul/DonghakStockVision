@@ -26,7 +26,7 @@ from donghak_stock_vision.storage.autonomous_research import (
 from donghak_stock_vision.storage.autonomous_runner import run as run_worker
 from donghak_stock_vision.storage.gemma_research import prompt_view, proposal_schema
 from donghak_stock_vision.storage.krx_backfill import read_pin, write_new
-from donghak_stock_vision.storage.llm_providers import OllamaProvider
+from donghak_stock_vision.storage.tris_local_ai_provider import TrisLocalAIProvider
 from donghak_stock_vision.storage.llm_research_agent import LLMResearchAgent
 from donghak_stock_vision.storage.real_market_dataset import document
 from donghak_stock_vision.storage.real_market_training import _quiescent
@@ -494,7 +494,7 @@ def run(root: Path, pin: str, arm: str) -> dict[str, Any]:
         agent = (
             RuleAgent(target)
             if arm == "rule"
-            else MemoryAgent(target, OllamaProvider(ModelConfig(**frozen["request"]["model"])))
+            else MemoryAgent(target, TrisLocalAIProvider(ModelConfig(**frozen["request"]["model"])))
         )
         if arm in ("verified", "compact", "value_ranked"):
             from donghak_stock_vision.storage.grounded_evidence import GroundedAgent
@@ -502,7 +502,7 @@ def run(root: Path, pin: str, arm: str) -> dict[str, Any]:
             config = frozen["request"]["model"] | dict(
                 max_output_tokens=grounded.POLICY["output_tokens"]
             )
-            agent = GroundedAgent(target, OllamaProvider(ModelConfig(**config)), arm)
+            agent = GroundedAgent(target, TrisLocalAIProvider(ModelConfig(**config)), arm)
         peers = tuple(
             (
                 (arm_root(root, a), frozen["plan_id"])
