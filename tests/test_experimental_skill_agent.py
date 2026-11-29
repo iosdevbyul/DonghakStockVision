@@ -4,10 +4,12 @@ from typing import Any
 import pytest
 
 from donghak_stock_vision.storage.experimental_skill_agent import (
+    compact_retry,
     historical_experiences,
     hypothesis_feedback,
     learned_options,
     mode_statistics,
+    prompt_feedback,
     select_with_skills,
     strategy_options,
 )
@@ -337,3 +339,33 @@ def test_persistent_feedback_is_used_in_first_session_decision() -> None:
     )
     assert decision["measuredExperiences"] == 1
     assert decision["scores"][0][1] > 0
+
+
+def test_prompt_feedback_bounded_and_latest_preserved() -> None:
+    rows = [
+        dict(
+            experimentId=str(i),
+            predictiveQuality="regression",
+            metricDeltas={"mean_ap": -0.0123456789},
+            candidateConfig={"value": i},
+        )
+        for i in range(8)
+    ]
+    result = prompt_feedback({"skill_persistent": rows[:5], "skill_feedback": rows[5:]})
+    assert [row["experimentId"] for row in result] == ["4", "5", "6", "7"]
+    assert result[-1]["observed_changes"]["mean_ap"] == -0.012346
+    assert len(rows) == 8
+
+
+def test_context_retry_preserves_choices_and_latest_feedback() -> None:
+    payload = dict(
+        history=[[0, "model", "daily", {"mean_ap": 0.45}]],
+        feedback=[{"experimentId": "old"}, {"experimentId": "latest"}],
+        strategy={"mode": "exploration", "scores": [[0, 0.1]]},
+        untrained_candidates=[[0, {"value": 1}]],
+    )
+    result = json.loads(compact_retry(json.dumps(payload)))
+    assert result["history"] == payload["history"]
+    assert result["untrained_candidates"] == payload["untrained_candidates"]
+    assert result["feedback"] == [{"experimentId": "latest"}]
+    assert result["strategy"] == {"mode": "exploration"}

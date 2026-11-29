@@ -318,6 +318,47 @@ def historical_experiences(history: list[dict[str, Any]]) -> list[dict[str, Any]
     return results[-12:]
 
 
+def prompt_metrics(row: dict[str, Any]) -> dict[str, float]:
+    return {
+        m: round(float(row[m]), 6)
+        for m in METRICS
+        if type(row.get(m)) in (int, float) and math.isfinite(row[m])
+    }
+
+
+def prompt_feedback(view: dict[str, Any], limit: int = 4) -> list[dict[str, Any]]:
+    """Keep recent measured feedback first; full evidence remains in the audit."""
+    rows = view.get("skill_persistent", []) + view.get("skill_feedback", [])
+    selected: dict[str, dict[str, Any]] = {}
+    for row in reversed(rows):
+        identity = row.get("experimentId")
+        if not isinstance(identity, str) or identity in selected:
+            continue
+        if row.get("predictiveQuality") not in ("improvement", "regression", "stable"):
+            continue
+        selected[identity] = row
+        if len(selected) >= limit:
+            break
+    return [
+        dict(
+            experimentId=identity,
+            observed_changes=prompt_metrics(row.get("metricDeltas", {})),
+            quality=row["predictiveQuality"],
+            tested_config=row.get("candidateConfig"),
+        )
+        for identity, row in reversed(list(selected.items()))
+    ]
+
+
+def compact_retry(prompt: str) -> str:
+    """Shrink optional prompt evidence without changing selectable indices or schema."""
+    payload = json.loads(prompt)
+    payload["feedback"] = payload.get("feedback", [])[-1:]
+    if "strategy" in payload:
+        payload["strategy"] = {"mode": payload["strategy"]["mode"]}
+    return json.dumps(payload, separators=(",", ":"))
+
+
 def select_grounded(
     view: dict[str, Any],
     generate: Callable[[str, dict[str, Any]], str],
@@ -357,7 +398,7 @@ def select_grounded(
                         i,
                         configuration(row)["name"],
                         configuration(row)["mask"],
-                        {m: row.get(m) for m in METRICS},
+                        prompt_metrics(row),
                     ]
                     for i, row in eligible.items()
                 ],
@@ -400,9 +441,14 @@ def select_grounded(
                     "For failed feedback, propose a different change and explain why. "
                     "State a prediction, not a claimed observed gain."
                 ),
-                "memory": trace[0]["result"],
+                "memory": prompt_metrics(trace[0]["result"])
+                | {"configuration": trace[0]["result"]["configuration"]},
                 "untrained_candidates": [[i, configuration(c)] for i, c in valid.items()],
-                "strategy": {k: v for k, v in strategy.items() if k != "supportingExperiments"},
+                "strategy": {
+                    "mode": strategy["mode"],
+                    "scores": [row for row in strategy["scores"] if row[0] in valid],
+                    "supportCounts": [row for row in strategy["supportCounts"] if row[0] in valid],
+                },
             }
         schema = {
             "type": "object",
@@ -412,15 +458,7 @@ def select_grounded(
         }
         payload.update(
             goal=view["goal"]["label_version"],
-            feedback=[
-                {
-                    "experimentId": f.get("experimentId"),
-                    "observed_changes": f.get("metricDeltas"),
-                    "quality": f.get("predictiveQuality"),
-                    "tested_config": f.get("candidateConfig"),
-                }
-                for f in view.get("skill_persistent", [])[-4:] + view.get("skill_feedback", [])
-            ],
+            feedback=prompt_feedback(view, 2 if stage == "memory" else 4),
             previous_error=correction,
         )
         prompt = json.dumps(payload, separators=(",", ":"))
@@ -653,6 +691,7 @@ class SkillAgent:
         self.audit = {"state": "rejected", "started_at": clock()}
 
         recovery_used = False
+        context_retry_used = False
 
         def generate_once(prompt: str, schema: dict[str, Any]) -> str:
             provider = self.factory()
@@ -671,10 +710,18 @@ class SkillAgent:
                     calls.append(dict(provider.metadata))
 
         def generate(prompt: str, schema: dict[str, Any]) -> str:
-            nonlocal recovery_used
+            nonlocal recovery_used, context_retry_used
             try:
                 return generate_once(prompt, schema)
             except ValueError as error:
+                if (
+                    str(error) == "llm_context_headroom_insufficient"
+                    and self.unloaded
+                    and not context_retry_used
+                ):
+                    context_retry_used = True
+                    self.audit["context_compaction_retry"] = True
+                    return generate_once(compact_retry(prompt), schema)
                 if str(error) != "llm_resident_identity" or not self.unloaded or recovery_used:
                     raise
                 recovery_used = True
