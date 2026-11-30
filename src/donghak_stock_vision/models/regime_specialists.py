@@ -53,9 +53,14 @@ def select(panels: list[list[dict[str, Any]]], horizon: int) -> dict[str, Any]:
             )
             candidates.append(
                 dict(
-                    arm=arm, rows=len(matched), evidence=base["evidence"],
-                    metrics=measured["metrics"], baseline=base["metrics"],
-                    sufficient=enough, eligible=passed, fold_checks=fold_checks,
+                    arm=arm,
+                    rows=len(matched),
+                    evidence=base["evidence"],
+                    metrics=measured["metrics"],
+                    baseline=base["metrics"],
+                    sufficient=enough,
+                    eligible=passed,
+                    fold_checks=fold_checks,
                 )
             )
         best = max(
@@ -80,7 +85,8 @@ def route(rows: list[dict[str, Any]], choices: dict[str, str]) -> list[dict[str,
             arm = "rf"
         scores = row["scores"] | {"adaptive": row["scores"][arm]}
         output.append(
-            row | dict(
+            row
+            | dict(
                 selected_arm=arm,
                 scores=scores,
                 predictions={k: int(v >= 0.5) for k, v in scores.items()},

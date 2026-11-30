@@ -70,7 +70,8 @@ def restore(root: Path, pin_file: Path, horizon: int) -> dict[str, Any]:
         require(
             len(audits) == 2
             and all(
-                a["returncode"] == 0 and not a["reason"]
+                a["returncode"] == 0
+                and not a["reason"]
                 and a["compute_reservation"]["release_confirmed"]
                 for a in audits.values()
             ),
@@ -95,13 +96,13 @@ def restore(root: Path, pin_file: Path, horizon: int) -> dict[str, Any]:
             == [r["sample_id"] for r in old_panel["rows"]],
             "experience_panel_binding",
         )
-        relative.append(
-            dict(role=panel["role"], **delta(old_panel, "absolute", "relative_only"))
-        )
+        relative.append(dict(role=panel["role"], **delta(old_panel, "absolute", "relative_only")))
         specialist.append(
             dict(
-                role=panel["role"], **delta(panel, "rf", "specialist_blend"),
-                routed=panel["routed_rows"], gate=panel["stability"]["passed"],
+                role=panel["role"],
+                **delta(panel, "rf", "specialist_blend"),
+                routed=panel["routed_rows"],
+                gate=panel["stability"]["passed"],
             )
         )
     diagnostics = next(iter(calibration["diagnostics"].values()))[str(horizon)]
@@ -113,11 +114,15 @@ def restore(root: Path, pin_file: Path, horizon: int) -> dict[str, Any]:
             recommendation="Investigate temporal stability before probability adjustment.",
         ),
         dict(
-            topic="relative_features", panels=relative,
-            recommendation="Test relative features separately; do not assume added features improve.",
+            topic="relative_features",
+            panels=relative,
+            recommendation=(
+                "Test relative features separately; do not assume added features improve."
+            ),
         ),
         dict(
-            topic="specialist_blend", panels=specialist,
+            topic="specialist_blend",
+            panels=specialist,
             recommendation="Preserve RF fallback; require independent chronological evidence.",
         ),
     ]
@@ -127,9 +132,14 @@ def restore(root: Path, pin_file: Path, horizon: int) -> dict[str, Any]:
         "experience_source_changed",
     )
     payload = dict(
-        version="regime_advisory_experience_v1", horizon=horizon,
-        specialist_plan=pin, signal_plan=signal_pin, calibration_plan=calibration_pin,
-        database_sha256=before, r8_plan=plan["r8_plan"], lessons=lessons,
+        version="regime_advisory_experience_v1",
+        horizon=horizon,
+        specialist_plan=pin,
+        signal_plan=signal_pin,
+        calibration_plan=calibration_pin,
+        database_sha256=before,
+        r8_plan=plan["r8_plan"],
+        lessons=lessons,
         evidence_kind="retrospective_cross_study_advice_not_candidate_evidence",
         **r3.FLAGS,
     )
@@ -146,7 +156,8 @@ def compact(value: dict[str, Any]) -> list[dict[str, Any]]:
             item["ba_deltas"] = [p["ba_delta"] for p in lesson["panels"]]
         else:
             item["up_rates"] = [
-                round(lesson["oof_up_rate"], 4), round(lesson["development_up_rate"], 4)
+                round(lesson["oof_up_rate"], 4),
+                round(lesson["development_up_rate"], 4),
             ]
         output.append(item)
     return output

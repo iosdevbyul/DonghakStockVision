@@ -40,18 +40,16 @@ def build_peer_features(
         if len(panel) < MIN_PEERS:
             continue
         names = sorted(panel)
-        pin = digest(
-            [(t, panel[t]["input_hash"], panel[t]["available_at"]) for t in names]
-        )
+        pin = digest([(t, panel[t]["input_hash"], panel[t]["available_at"]) for t in names])
         columns = {
             field: [panel[t]["values"][FEATURES_V2.index(field)] for t in names]
             for field in PEER_FIELDS
         }
         for i, ticker in enumerate(names):
-            relative = []
+            relative: list[float] = []
             for values in columns.values():
                 own = values[i]
-                rank = (sum(v < own for v in values) + 0.5 * sum(v == own for v in values))
+                rank = sum(v < own for v in values) + 0.5 * sum(v == own for v in values)
                 relative.extend((own - statistics.fmean(values), rank / len(values)))
             returns = columns["return5"]
             relative.extend(

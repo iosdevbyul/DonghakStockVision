@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +9,11 @@ from typing import Any
 
 from donghak_stock_vision.backtest.validation import fields, require
 from donghak_stock_vision.data.learning import Sample, digest
-from donghak_stock_vision.features.relative_strength import RELATIVE_NAMES, augment, build_peer_features
+from donghak_stock_vision.features.relative_strength import (
+    RELATIVE_NAMES,
+    augment,
+    build_peer_features,
+)
 from donghak_stock_vision.features.research import FEATURES_V2
 from donghak_stock_vision.models import oof_research as design
 from donghak_stock_vision.models import predictive_research as metrics
@@ -82,9 +85,7 @@ def register(request: dict[str, Any], root: Path, pins: Path) -> str:
         version=SPECIALIST_VERSION if specialist else VERSION,
         request=request,
         r8_plan=frozen["plan_id"],
-        source_sha256={
-            str(p): _file_sha256(p) for p in (old / DB, Path(request["r9_root"]) / DB)
-        },
+        source_sha256={str(p): _file_sha256(p) for p in (old / DB, Path(request["r9_root"]) / DB)},
         code=provenance(),
         arms=list(ARMS),
         candidate=CANDIDATE.to_dict(),
@@ -131,17 +132,11 @@ def project(rows: list[Sample], arm: str) -> tuple[list[Sample], list[str]]:
     return rows, list(FEATURES_V2 + RELATIVE_NAMES)
 
 
-def study_horizon(
-    root: Path, plan: dict[str, Any], pin: str, h: int
-) -> None:
+def study_horizon(root: Path, plan: dict[str, Any], pin: str, h: int) -> None:
     old, frozen, origin = source(plan["request"])
     require(frozen["plan_id"] == plan["r8_plan"], "r10_r8_plan_changed")
-    train_snapshot, _ = _snapshot(
-        origin["sources"][0], "train", origin["training_tickers"]["16"]
-    )
-    dev_snapshot, _ = _snapshot(
-        origin["sources"][1], "calibration", origin["development_tickers"]
-    )
+    train_snapshot, _ = _snapshot(origin["sources"][0], "train", origin["training_tickers"]["16"])
+    dev_snapshot, _ = _snapshot(origin["sources"][1], "calibration", origin["development_tickers"])
     train_peer = build_peer_features(research_v2.prepare_features(train_snapshot))
     dev_peer = build_peer_features(research_v2.prepare_features(dev_snapshot))
     data, _ = r9._oof_panels(old, frozen, h)
@@ -154,34 +149,60 @@ def study_horizon(
     for index, (_, train, valid) in enumerate(folds):
         observations = [by_id[design.key(s)] for s in valid]
         fold_results.append(
-            fit_panel(root, plan, pin, h, str(index), augment(train, train_peer),
-                      augment(valid, train_peer), observations)
+            fit_panel(
+                root,
+                plan,
+                pin,
+                h,
+                str(index),
+                augment(train, train_peer),
+                augment(valid, train_peer),
+                observations,
+            )
         )
     dev_result = fit_panel(
-        root, plan, pin, h, "development",
-        augment(original, train_peer), augment(dev, dev_peer), saved,
+        root,
+        plan,
+        pin,
+        h,
+        "development",
+        augment(original, train_peer),
+        augment(dev, dev_peer),
+        saved,
     )
     require(
         all(_file_sha256(Path(p)) == sha for p, sha in plan["source_sha256"].items()),
         "r10_source_changed",
     )
     oof._put(
-        root, "r10_result",
+        root,
+        "r10_result",
         dict(horizon=h, folds=fold_results, development=dev_result, **r3.FLAGS),
     )
 
 
 def fit_panel(
-    root: Path, plan: dict[str, Any], pin: str, h: int, role: str,
-    train: list[Sample], valid: list[Sample], observations: list[dict[str, Any]],
+    root: Path,
+    plan: dict[str, Any],
+    pin: str,
+    h: int,
+    role: str,
+    train: list[Sample],
+    valid: list[Sample],
+    observations: list[dict[str, Any]],
 ) -> dict[str, Any]:
     require(
-        all(s.label_end is not None and s.label_end < min(v.trading_date for v in valid)
-            for s in train)
+        all(
+            s.label_end is not None and s.label_end < min(v.trading_date for v in valid)
+            for s in train
+        )
         and len(valid) == len(observations)
-        and all(s.ticker == r["ticker"] and s.label == r["label"]
-                and s.trading_date.isoformat() == r["input_date"]
-                for s, r in zip(valid, observations, strict=True)),
+        and all(
+            s.ticker == r["ticker"]
+            and s.label == r["label"]
+            and s.trading_date.isoformat() == r["input_date"]
+            for s, r in zip(valid, observations, strict=True)
+        ),
         "r10_fit_scope",
     )
     scores = {}
@@ -196,11 +217,16 @@ def fit_panel(
         models[arm] = checkpoint
     rows = r3._scored(observations, scores, 0.5)
     return dict(
-        role=role, models=models, rows=rows,
+        role=role,
+        models=models,
+        rows=rows,
         summaries={arm: metrics.summary(rows, arm) for arm in ARMS},
         feature_increment=metrics.compare(
-            rows, {arm: metrics.summary(rows, arm) for arm in ARMS},
-            "absolute", "combined", h,
+            rows,
+            {arm: metrics.summary(rows, arm) for arm in ARMS},
+            "absolute",
+            "combined",
+            h,
         ),
     )
 
@@ -211,7 +237,9 @@ def worker(root: Path, pin: str, attempt: str) -> None:
     start = oof._get(root, "r10_attempt", attempt)
     require(start["plan_id"] == pin and start["horizon"] in (1, 5), "r10_attempt_binding")
     require(
-        not any(v["horizon"] == start["horizon"] for v in oof._records(root, "r10_result").values()),
+        not any(
+            v["horizon"] == start["horizon"] for v in oof._records(root, "r10_result").values()
+        ),
         "r10_horizon_already_completed",
     )
     if plan["version"] == SPECIALIST_VERSION:
@@ -241,11 +269,18 @@ def run(root: Path, pin: str) -> dict[str, Any]:
             if reason:
                 return dict(state="BLOCKED", reason=reason)
             attempt = oof._put(
-                root, "r10_attempt",
+                root,
+                "r10_attempt",
                 dict(plan_id=pin, horizon=h, started_at=clock(), nonce=uuid.uuid4().hex),
             )
-            audit = launch(root, pin, attempt, regime_research=True,
-                           reservation_fd=fd, timeout_seconds=WORKER_SECONDS)
+            audit = launch(
+                root,
+                pin,
+                attempt,
+                regime_research=True,
+                reservation_fd=fd,
+                timeout_seconds=WORKER_SECONDS,
+            )
             oof._put(root, "r10_audit", audit | dict(attempt=attempt, horizon=h))
             if audit["reason"] or audit["returncode"]:
                 return dict(state="BLOCKED", reason=audit["reason"] or "r10_worker_failed")
@@ -257,11 +292,17 @@ def report(root: Path, pin: str) -> dict[str, Any]:
     models = oof._records(root, "oof_checkpoint")
     for model in models.values():
         path = root / model["checkpoint"]
-        require(path.parent == root / "models" and _file_sha256(path) == model["model_id"],
-                "r10_checkpoint_sha")
+        require(
+            path.parent == root / "models" and _file_sha256(path) == model["model_id"],
+            "r10_checkpoint_sha",
+        )
     result = dict(
-        plan=plan, plan_id=pin, models=models, results=oof._records(root, "r10_result"),
-        audits=oof._records(root, "r10_audit"), **r3.FLAGS,
+        plan=plan,
+        plan_id=pin,
+        models=models,
+        results=oof._records(root, "r10_result"),
+        audits=oof._records(root, "r10_audit"),
+        **r3.FLAGS,
     )
     write_new(root / "signal-report.json", json.dumps(result, allow_nan=False))
     return result

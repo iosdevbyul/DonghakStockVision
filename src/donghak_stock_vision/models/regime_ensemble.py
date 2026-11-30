@@ -46,7 +46,7 @@ def select(rows: list[dict[str, Any]], horizon: int) -> dict[str, Any]:
         baseline = policy.summary(panel, "rf")
         enough = policy.meets_population(baseline)
         base = baseline["metrics"]
-        candidates = []
+        candidates: list[dict[str, Any]] = []
         for weight in WEIGHTS:
             m = readout(scored(panel, {name: weight}), "adaptive")
             passed = bool(
@@ -82,9 +82,7 @@ def select(rows: list[dict[str, Any]], horizon: int) -> dict[str, Any]:
     return dict(weights=choices, evidence=evidence)
 
 
-def require_disjoint(
-    earlier: list[dict[str, Any]], later: list[dict[str, Any]]
-) -> None:
+def require_disjoint(earlier: list[dict[str, Any]], later: list[dict[str, Any]]) -> None:
     require(
         bool(earlier)
         and bool(later)

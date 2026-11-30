@@ -17,9 +17,7 @@ from donghak_stock_vision.storage.krx_backfill import read_pin, write_new
 from donghak_stock_vision.storage.research_studies import _file_sha256
 
 
-def evaluate(
-    rows: list[dict[str, Any]], weights: dict[str, float], horizon: int
-) -> dict[str, Any]:
+def evaluate(rows: list[dict[str, Any]], weights: dict[str, float], horizon: int) -> dict[str, Any]:
     # Keep only the fixed-threshold base scores: no R9 threshold arm or fitted stack.
     panel = routing.scored(
         [
@@ -39,9 +37,7 @@ def evaluate(
         view = [r | {"scores": {"model": r["scores"][name]}} for r in panel]
         trials[name] = dict(
             summary=measured[name],
-            blocks=stability.partitions(
-                view, [groups[::2], groups[1::2]], time_blocks=blocks
-            ),
+            blocks=stability.partitions(view, [groups[::2], groups[1::2]], time_blocks=blocks),
         )
     return dict(
         population=digest([r["sample_id"] for r in panel]),
@@ -128,8 +124,15 @@ def main() -> None:
             panel = horizon[scope]
             for name, summary in panel["summaries"].items():
                 m = summary["metrics"]
-                print(scope, name, m["correct"], m["n"], m["balanced_accuracy"],
-                      m["pr_auc_ap"], m["brier_score"])
+                print(
+                    scope,
+                    name,
+                    m["correct"],
+                    m["n"],
+                    m["balanced_accuracy"],
+                    m["pr_auc_ap"],
+                    m["brier_score"],
+                )
             print("routed", panel["routed_rows"], "gate", panel["stability"]["passed"])
 
 

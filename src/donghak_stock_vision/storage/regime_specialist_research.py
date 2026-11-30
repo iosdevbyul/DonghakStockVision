@@ -18,7 +18,6 @@ from donghak_stock_vision.storage import oof_research as oof
 from donghak_stock_vision.storage import predictive_research as r3
 from donghak_stock_vision.storage import regime_signal_research as signals
 from donghak_stock_vision.storage import stacking_calibration as r9
-from donghak_stock_vision.storage.autonomous_research import DB
 from donghak_stock_vision.storage.failure_feedback_source import _snapshot
 from donghak_stock_vision.storage.krx_backfill import read_pin
 from donghak_stock_vision.storage.research_studies import _file_sha256
@@ -32,9 +31,8 @@ def prior(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     plan = signals.plan_for(root, pin)
     require(
         plan["version"] == signals.VERSION
-        and plan["request"] == (
-            {k: request[k] for k in plan["request"]} | {"version": signals.VERSION}
-        ),
+        and plan["request"]
+        == ({k: request[k] for k in plan["request"]} | {"version": signals.VERSION}),
         "r10_specialist_prior_plan",
     )
     models = oof._records(root, "oof_checkpoint")
@@ -58,9 +56,11 @@ def prior(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
 def population(rows: list[Sample]) -> dict[str, Any]:
     facts = [
         dict(
-            ticker=s.ticker, input_date=s.trading_date.isoformat(),
+            ticker=s.ticker,
+            input_date=s.trading_date.isoformat(),
             target_date=s.label_end.isoformat() if s.label_end else "",
-            label=s.label, regimes=list(regime(s)),
+            label=s.label,
+            regimes=list(regime(s)),
         )
         for s in rows
     ]
@@ -70,14 +70,23 @@ def population(rows: list[Sample]) -> dict[str, Any]:
 
 
 def panel(
-    root: Path, plan: dict[str, Any], pin: str, h: int,
-    role: str, train: list[Sample], valid: list[Sample],
-    retained: list[dict[str, Any]], base: list[dict[str, Any]],
+    root: Path,
+    plan: dict[str, Any],
+    pin: str,
+    h: int,
+    role: str,
+    train: list[Sample],
+    valid: list[Sample],
+    retained: list[dict[str, Any]],
+    base: list[dict[str, Any]],
 ) -> dict[str, Any]:
     require(
-        bool(valid) and bool(train)
-        and all(s.label_end is not None and s.label_end < min(v.trading_date for v in valid)
-                for s in train)
+        bool(valid)
+        and bool(train)
+        and all(
+            s.label_end is not None and s.label_end < min(v.trading_date for v in valid)
+            for s in train
+        )
         and len(valid) == len(retained) == len(base),
         "r10_specialist_temporal_scope",
     )
@@ -118,9 +127,7 @@ def panel(
     return dict(role=role, specialists=details, rows=rows)
 
 
-def evaluate(
-    value: dict[str, Any], history: list[list[dict[str, Any]]], h: int
-) -> dict[str, Any]:
+def evaluate(value: dict[str, Any], history: list[list[dict[str, Any]]], h: int) -> dict[str, Any]:
     rows = value["rows"]
     for earlier in history:
         require_disjoint(earlier, rows)
@@ -137,12 +144,12 @@ def evaluate(
         view = [r | {"scores": {"model": r["scores"][name]}} for r in routed]
         trials[name] = dict(
             summary=summaries[name],
-            blocks=stability.partitions(
-                view, [tickers[::2], tickers[1::2]], time_blocks=blocks
-            ),
+            blocks=stability.partitions(view, [tickers[::2], tickers[1::2]], time_blocks=blocks),
         )
     return value | dict(
-        rows=routed, selection=selection, summaries=summaries,
+        rows=routed,
+        selection=selection,
+        summaries=summaries,
         comparison=metrics.compare(routed, summaries, "rf", "adaptive", h),
         stability=stability.stable(trials["adaptive"], trials["rf"], h),
         routed_rows=sum(r["selected_arm"] != "rf" for r in routed),
@@ -161,34 +168,45 @@ def study(root: Path, plan: dict[str, Any], pin: str, h: int) -> None:
         "r10_specialist_source_binding",
     )
     retained = next(r for r in results.values() if r["horizon"] == h)
-    train_snapshot, _ = _snapshot(
-        origin["sources"][0], "train", origin["training_tickers"]["16"]
-    )
-    dev_snapshot, _ = _snapshot(
-        origin["sources"][1], "calibration", origin["development_tickers"]
-    )
+    train_snapshot, _ = _snapshot(origin["sources"][0], "train", origin["training_tickers"]["16"])
+    dev_snapshot, _ = _snapshot(origin["sources"][1], "calibration", origin["development_tickers"])
     train_peer = build_peer_features(research_v2.prepare_features(train_snapshot))
     dev_peer = build_peer_features(research_v2.prepare_features(dev_snapshot))
     data, panels = r9._oof_panels(old, frozen, h)
     original = [Sample.from_dict(s) for s in data["train"]]
     folds = design.folds(data["sessions"], original, h)
-    require([spec for spec, _, _ in folds] == frozen["plan"]["folds"][str(h)],
-            "r10_specialist_fold_pin")
+    require(
+        [spec for spec, _, _ in folds] == frozen["plan"]["folds"][str(h)], "r10_specialist_fold_pin"
+    )
     history: list[list[dict[str, Any]]] = []
     completed = []
     for index, (_, train, valid) in enumerate(folds):
         vectors, facts = panels[index]
         base = r9._scored(vectors, facts, {})
         value = panel(
-            root, plan, pin, h, str(index), augment(train, train_peer),
-            augment(valid, train_peer), retained["folds"][index]["rows"], base,
+            root,
+            plan,
+            pin,
+            h,
+            str(index),
+            augment(train, train_peer),
+            augment(valid, train_peer),
+            retained["folds"][index]["rows"],
+            base,
         )
         completed.append(evaluate(value, history, h))
         history.append(value["rows"])
     dev, base = r9._prev_data(frozen)[h]
     value = panel(
-        root, plan, pin, h, "development", augment(original, train_peer),
-        augment(dev, dev_peer), retained["development"]["rows"], base,
+        root,
+        plan,
+        pin,
+        h,
+        "development",
+        augment(original, train_peer),
+        augment(dev, dev_peer),
+        retained["development"]["rows"],
+        base,
     )
     development = evaluate(value, history, h)
     require(
@@ -196,6 +214,7 @@ def study(root: Path, plan: dict[str, Any], pin: str, h: int) -> None:
         "r10_specialist_source_changed",
     )
     oof._put(
-        root, "r10_result",
+        root,
+        "r10_result",
         dict(horizon=h, folds=completed, development=development, **r3.FLAGS),
     )

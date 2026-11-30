@@ -42,7 +42,9 @@ def compare(
     regime_experience: tuple[Path, Path] | None = None,
 ) -> dict[str, Any]:
     with lock(root, ".skill-study.lock"):
-        return _compare(root, pin, adaptive, skip_legacy_baseline, previous or [], regime_experience)
+        return _compare(
+            root, pin, adaptive, skip_legacy_baseline, previous or [], regime_experience
+        )
 
 
 def _compare(
@@ -238,7 +240,8 @@ def main() -> None:
         skip_legacy_baseline=args.skip_legacy_baseline,
         previous=[(root, pin) for root, pin in args.previous],
         regime_experience=(args.regime_experience[0], args.regime_experience[1])
-        if args.regime_experience else None,
+        if args.regime_experience
+        else None,
     )
     print(json.dumps(result, indent=2))
 
