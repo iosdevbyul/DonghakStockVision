@@ -237,7 +237,8 @@ def main() -> None:
         adaptive=not args.grounded_control,
         skip_legacy_baseline=args.skip_legacy_baseline,
         previous=[(root, pin) for root, pin in args.previous],
-        regime_experience=tuple(args.regime_experience) if args.regime_experience else None,
+        regime_experience=(args.regime_experience[0], args.regime_experience[1])
+        if args.regime_experience else None,
     )
     print(json.dumps(result, indent=2))
 
