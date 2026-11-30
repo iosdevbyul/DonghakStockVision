@@ -95,6 +95,7 @@ def launch(
     supervised_research: bool = False,
     oof_research: bool = False,
     calibration_research: bool = False,
+    regime_research: bool = False,
     timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     timeout = LIMITS["timeout_seconds"] if timeout_seconds is None else timeout_seconds
@@ -108,6 +109,7 @@ def launch(
                 supervised_research,
                 oof_research,
                 calibration_research,
+                regime_research,
             )
         )
         <= 1
@@ -119,6 +121,7 @@ def launch(
                 or supervised_research
                 or oof_research
                 or calibration_research
+                or regime_research
             )
             and gate
         )
@@ -147,6 +150,7 @@ def launch(
         or supervised_research
         or oof_research
         or calibration_research
+        or regime_research
     ):
         for name in (
             "OPENAI_API_KEY",
@@ -175,6 +179,8 @@ def launch(
         if oof_research
         else "calibration-worker"
         if calibration_research
+        else "regime-worker"
+        if regime_research
         else "worker",
         "--root",
         str(root),
