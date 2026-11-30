@@ -471,7 +471,6 @@ def select_grounded(
         if len(prompt.encode()) > 10000 and advice:
             payload.pop("regime_advisory", None)
             prompt = json.dumps(payload, separators=(",", ":"))
-            events.append({"stage": stage, "state": "regime_advisory_omitted_for_bound"})
         if len(prompt.encode()) > 10000:
             raise ValueError("skill_prompt_bound")
         event: dict[str, Any] = {"step": step + 1, "stage": stage, "state": "generating"}
