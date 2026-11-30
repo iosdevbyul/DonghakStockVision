@@ -461,10 +461,22 @@ def select_grounded(
             feedback=prompt_feedback(view, 2 if stage == "memory" else 4),
             previous_error=correction,
         )
+        advice = view.get("skill_regime_advice", [])
+        if advice:
+            payload["regime_advisory"] = {
+                "scope": "Retrospective other-study advice, not selectable experiment evidence.",
+                "lessons": advice,
+            }
         prompt = json.dumps(payload, separators=(",", ":"))
+        if len(prompt.encode()) > 10000 and advice:
+            payload.pop("regime_advisory", None)
+            prompt = json.dumps(payload, separators=(",", ":"))
+            events.append({"stage": stage, "state": "regime_advisory_omitted_for_bound"})
         if len(prompt.encode()) > 10000:
             raise ValueError("skill_prompt_bound")
         event: dict[str, Any] = {"step": step + 1, "stage": stage, "state": "generating"}
+        if advice:
+            event["regime_advisory_in_prompt"] = "regime_advisory" in payload
         events.append(event)
         raw = generate(prompt, schema)
         event.update(state="received", response=raw[:2048])
