@@ -217,7 +217,7 @@ def test_five_arm_real_fitter_catalog_and_legacy_owners(
     session_pin = owner.prepare(req, root, pins)
     frozen = owner.load(root, session_pin)
     assert tuple(frozen["arms"]) == policy.ARMS
-    monkeypatch.setattr(owner, "OllamaProvider", GroundedBackend)
+    monkeypatch.setattr(owner, "TrisLocalAIProvider", GroundedBackend)
     real = runner.run
     monkeypatch.setattr(
         owner, "run_worker", lambda *a, **kw: real(*a, **kw, resource_probe=healthy)

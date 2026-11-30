@@ -242,7 +242,7 @@ def test_real_training_fallback_restart_and_cache(
     study: tuple[Path, Path, str, Path, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     root, _, pin, parent, oldpin = study
-    from donghak_stock_vision.storage.gemma_research import Gemma4ResearchAgent
+    from donghak_stock_vision.storage.coordinated_gemma_agent import CoordinatedGemmaAgent
 
     calls = []
 
@@ -250,7 +250,7 @@ def test_real_training_fallback_restart_and_cache(
         self.unloaded = True
         raise ValueError("gemma_fixture_unavailable")
 
-    monkeypatch.setattr(Gemma4ResearchAgent, "propose", failed)
+    monkeypatch.setattr(CoordinatedGemmaAgent, "propose", failed)
 
     def launch(root: Path, pin: str, attempt: str, **kwargs: Any) -> dict[str, Any]:
         calls.append(attempt)
@@ -260,14 +260,14 @@ def test_real_training_fallback_restart_and_cache(
     monkeypatch.setattr("donghak_stock_vision.storage.autonomous_runner.launch", launch)
     one = run(root, pin, 1, agent="gemma4", resource_probe=healthy).to_dict()
     two = run(root, pin, 1, agent="rule", resource_probe=healthy).to_dict()
-    assert one["trained_this_run"] == 1 and two["completed"] == 2
-    assert one["selections_this_run"][0]["state"] == "fallback"
+    assert one["trained_this_run"] == 0 and two["completed"] == 1
+    assert one["pause_reason"] == "research_agent_proposal_rejected"
     peer = tmp_path / "rule"
     peerpins = tmp_path / "rule-pins"
     peerpin = derive(parent, oldpin, peer, peerpins, DIGEST)
     cached = run(peer, peerpin, 1, reuse=(root, pin), resource_probe=healthy).to_dict()
     assert (
-        cached["cache_hits_this_run"] == 1 and cached["trained_this_run"] == 0 and len(calls) == 2
+        cached["cache_hits_this_run"] == 1 and cached["trained_this_run"] == 0 and len(calls) == 1
     )
     assert not cached["research_champions"] and not cached["performance_approved"]
 
@@ -275,7 +275,7 @@ def test_real_training_fallback_restart_and_cache(
 def test_failed_unload_prevents_training(
     study: tuple[Path, Path, str, Path, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from donghak_stock_vision.storage.gemma_research import Gemma4ResearchAgent
+    from donghak_stock_vision.storage.coordinated_gemma_agent import CoordinatedGemmaAgent
 
     root, _, pin, _, _ = study
 
@@ -283,9 +283,9 @@ def test_failed_unload_prevents_training(
         self.unloaded = False
         raise ValueError("gemma_timeout")
 
-    monkeypatch.setattr(Gemma4ResearchAgent, "propose", failed)
+    monkeypatch.setattr(CoordinatedGemmaAgent, "propose", failed)
     result = run(root, pin, 1, agent="gemma4", resource_probe=healthy).to_dict()
-    assert result["pause_reason"] == "gemma_release_unverified" and result["attempts"] == 0
+    assert result["pause_reason"] == "research_agent_proposal_rejected" and result["attempts"] == 0
 
 
 def test_interrupted_owned_proposal_release_recovery(
@@ -294,9 +294,9 @@ def test_interrupted_owned_proposal_release_recovery(
     with closing(AnalysisStore(tmp_path / DB)) as store:
         store.put("gemma_request", dict(started_at="retained"))
     monkeypatch.setattr(Ollama, "release", lambda self, digest: True)
-    assert recover(tmp_path, DIGEST) and recover(tmp_path, DIGEST)
+    assert not recover(tmp_path, DIGEST)
     with closing(ReadOnlyAnalysisStore(tmp_path / DB)) as store:
-        assert len(store.all("gemma_recovery")) == 1
+        assert not store.all("gemma_recovery")
 
 
 @pytest.mark.parametrize(
@@ -355,18 +355,19 @@ def test_low_memory_prevents_model_load(
     assert agent.unloaded and agent.audit["inference_calls"] == 0
 
 
-def test_rule_mode_blocks_orphaned_llm(
+def test_rule_mode_requires_compute_reservation(
     study: tuple[Path, Path, str, Path, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root, _, pin, _, _ = study
+
+    def unavailable(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("compute_reservation_unavailable")
+
     monkeypatch.setattr(
-        "donghak_stock_vision.storage.gemma_research.process_resources",
-        lambda: dict(verified=True, rss_kb=3 * 1024**2, cpu_percent=100.0, pids=[123]),
+        "donghak_stock_vision.storage.autonomous_runner.CoordinatorClient", unavailable
     )
-    result = run(root, pin, 1, resource_probe=healthy).to_dict()
-    assert (
-        result["pause_reason"] == "ollama_release_resources_unverified" and result["attempts"] == 0
-    )
+    with pytest.raises(ValueError, match="compute_reservation_unavailable"):
+        run(root, pin, 1, resource_probe=healthy)
 
 
 def test_empty_api_is_not_native_resource_release(monkeypatch: pytest.MonkeyPatch) -> None:

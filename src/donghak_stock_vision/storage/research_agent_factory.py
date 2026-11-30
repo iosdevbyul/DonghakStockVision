@@ -12,6 +12,6 @@ class AuditedAgent(ResearchAgent, Protocol):
 
 
 def legacy_gemma(root: Path, plan: dict[str, Any]) -> AuditedAgent:
-    from donghak_stock_vision.storage.gemma_research import Gemma4ResearchAgent
+    from donghak_stock_vision.storage.coordinated_gemma_agent import CoordinatedGemmaAgent
 
-    return Gemma4ResearchAgent(root, plan["agent_model_digest"])
+    return CoordinatedGemmaAgent(root, plan["agent_model_digest"])

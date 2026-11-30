@@ -20,7 +20,7 @@ from donghak_stock_vision.models.memory_reasoning import ARMS
 from donghak_stock_vision.storage import memory_guided_research as session
 from donghak_stock_vision.storage.analysis import AnalysisStore, ReadOnlyAnalysisStore
 from donghak_stock_vision.storage.autonomous_research import DB, clock, context, terminals
-from donghak_stock_vision.storage.autonomous_runner import _stop
+from donghak_stock_vision.storage.compute_coordination import stop_group
 from donghak_stock_vision.storage.krx_backfill import read_pin, write_new
 from donghak_stock_vision.storage.real_market_dataset import document
 from donghak_stock_vision.storage.research_resources import _command, lock
@@ -343,9 +343,9 @@ def _spawn(root: Path, pin: str, attempt: str, fd: int, timeout: float) -> dict[
                     break
                 time.sleep(0.25)
             if reason:
-                _stop(child)
+                stop_group(child)
         except BaseException:
-            _stop(child)
+            stop_group(child)
             raise
         code = child.wait(timeout=10)
     return dict(

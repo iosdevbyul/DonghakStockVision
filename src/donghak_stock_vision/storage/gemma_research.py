@@ -242,9 +242,11 @@ class Gemma4ResearchAgent:
     """One proposal then verified unload; the runner owns the heavy-work lock."""
 
     def __init__(self, root: Path, digest: str, backend: Ollama | None = None) -> None:
+        require(backend is not None, "legacy_gemma_test_only")
         self.root = root
         self.digest = digest
-        self.backend = backend or Ollama()
+        assert backend is not None
+        self.backend = backend
         self.audit: dict[str, Any] = {}
         self.unloaded = False
 
@@ -428,7 +430,7 @@ class Gemma4ResearchAgent:
                     self.audit["aborted_transport_calls"] = self.backend.calls
                     self.backend.close()
                     thread.join(timeout=3)
-                    self.backend = Ollama()
+                    self.backend = Ollama(httpx.MockTransport(lambda _: httpx.Response(503)))
                 self.unloaded = self.backend.release(self.digest) and (
                     thread is None or not thread.is_alive()
                 )
@@ -461,13 +463,15 @@ def recover(root: Path, digest: str) -> bool:
     pending = [key for key, _ in requests if key not in finished | recovered]
     if not pending:
         return True
-    backend = Ollama()
-    try:
-        unloaded = backend.release(digest)
-        if unloaded:
-            with closing(AnalysisStore(root / DB)) as store:
-                for key in pending:
-                    store.put("gemma_recovery", dict(request_id=key, at=clock(), unloaded=True))
-        return unloaded
-    finally:
-        backend.close()
+    # An interrupted request requires operator reconciliation, not direct unload.
+    return False
+
+
+def pending_requests(root: Path) -> bool:
+    """Do not replay an interrupted legacy request or unload a shared model."""
+    from donghak_stock_vision.storage.analysis import ReadOnlyAnalysisStore
+
+    with closing(ReadOnlyAnalysisStore(root / DB)) as store:
+        finished = {v["request_id"] for _, v in store.all("gemma_proposal")}
+        recovered = {v["request_id"] for _, v in store.all("gemma_recovery")}
+        return any(key not in finished | recovered for key, _ in store.all("gemma_request"))
