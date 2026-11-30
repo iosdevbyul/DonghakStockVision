@@ -45,8 +45,10 @@ def calibrated(scores: list[float], offset: float) -> list[float]:
     return [sigmoid(_logit(p) + offset) for p in scores]
 
 
-def readout(rows: list[dict[str, Any]], method: str) -> dict[str, Any]:
-    result = metrics([r["label"] for r in rows], [r["scores"][method] for r in rows])
+def readout(rows: list[dict[str, Any]], method: str, *, threshold: float = 0.5) -> dict[str, Any]:
+    result = metrics(
+        [r["label"] for r in rows], [r["scores"][method] for r in rows], threshold=threshold
+    )
     cm = result["confusion_matrix"]
     tp, fp, tn, fn = (cm[k] for k in ("tp", "fp", "tn", "fn"))
     up, down = tp + fp, tn + fn

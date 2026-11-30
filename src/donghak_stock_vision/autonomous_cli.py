@@ -59,6 +59,10 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "oof-run",
             "oof-report",
             "oof-worker",
+            "calibration-register",
+            "calibration-worker",
+            "calibration-run",
+            "calibration-report",
         ),
     )
     p.add_argument("--selection-policy", choices=("predeclared", "robust"), default="predeclared")
@@ -89,6 +93,36 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
 
 
 def run_command(args: argparse.Namespace) -> int:
+    if args.action.startswith("calibration-"):
+        from donghak_stock_vision.storage import stacking_calibration
+
+        if args.action == "calibration-worker":
+            require(args.plan is not None and args.attempt is not None, "r9_worker_reference")
+            worker_entry(args.root, args.plan, args.attempt, consumer=stacking_calibration.worker)
+            return 0
+        if args.action == "calibration-register":
+            require(
+                args.request is not None
+                and args.request_pin_file is not None
+                and args.pins_root is not None,
+                "r9_registration_reference",
+            )
+            request = document(str(args.request))
+            require(digest(request) == read_pin(args.request_pin_file), "r9_request_pin")
+            stacking_calibration.register(request, args.root, args.pins_root)
+            print(json.dumps({"state": "REGISTERED"}))
+            return 0
+        require(args.plan_pin_file is not None, "r9_plan_pin_required")
+        pin = read_pin(args.plan_pin_file)
+        if args.action == "calibration-report":
+            require(args.report is not None and args.report.parent == args.root, "r9_report_path")
+            result = stacking_calibration.report(args.root, pin)
+            write_new(args.report, FrozenJSON.freeze(result).payload_json)
+            print(json.dumps({"fits": len(result["models"]), "evaluated": len(result["results"])}))
+            return 0
+        result = stacking_calibration.run(args.root, pin)
+        print(json.dumps(result))
+        return int(result["state"] != "COMPLETE")
     if args.action.startswith("oof-"):
         from donghak_stock_vision.storage import oof_research
 

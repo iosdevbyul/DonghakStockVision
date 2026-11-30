@@ -19,10 +19,10 @@ POLICY = dict(
 )
 
 
-def summary(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
+def summary(rows: list[dict[str, Any]], arm: str, *, threshold: float = 0.5) -> dict[str, Any]:
     dates = {r["input_date"] for r in rows}
     evidence_counts = evidence(rows)
-    measured = readout(rows, arm)
+    measured = readout(rows, arm, threshold=threshold)
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for row in rows:
         for group in (
@@ -34,7 +34,7 @@ def summary(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
     breakdown: dict[str, dict[str, Any]] = {}
     for (kind, group_name), group_rows in groups.items():
         breakdown.setdefault(kind, {})[group_name] = {
-            "metrics": readout(group_rows, arm),
+            "metrics": readout(group_rows, arm, threshold=threshold),
             "evidence": evidence(group_rows),
         }
     return dict(

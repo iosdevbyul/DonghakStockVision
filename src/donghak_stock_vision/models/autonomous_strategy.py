@@ -12,7 +12,13 @@ ARM_SECONDS = 100
 BA_MARGIN = predictive_research.POLICY["balanced_accuracy_margin"]
 
 
-def partitions(rows: list[dict[str, Any]], groups: list[list[str]]) -> dict[str, Any]:
+def partitions(
+    rows: list[dict[str, Any]],
+    groups: list[list[str]],
+    *,
+    threshold: float = 0.5,
+    time_blocks: tuple[tuple[str, str], ...] = BLOCKS,
+) -> dict[str, Any]:
     panels = {
         f"ticker_group_{i + 1}": [r for r in rows if r["ticker"] in names]
         for i, names in enumerate(groups)
@@ -22,12 +28,12 @@ def partitions(rows: list[dict[str, Any]], groups: list[list[str]]) -> dict[str,
             f"time_block_{i + 1}": [
                 r for r in rows if first <= r["input_date"] <= r["target_date"] <= last
             ]
-            for i, (first, last) in enumerate(BLOCKS)
+            for i, (first, last) in enumerate(time_blocks)
         }
     )
     return {
         key: dict(
-            metrics=readout(items, "model"),
+            metrics=readout(items, "model", threshold=threshold),
             evidence=evidence(items),
             trading_dates=len({r["input_date"] for r in items}),
         )

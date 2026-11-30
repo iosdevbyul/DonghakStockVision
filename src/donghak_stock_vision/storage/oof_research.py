@@ -231,7 +231,9 @@ def _fit(
     began = time.monotonic()
     artifact: dict[str, Any]
     if meta:
-        model = fit_candidate(candidate, train, feature_names=list(design.ROLES))
+        model = fit_candidate(
+            candidate, train, feature_names=config.get("features", list(design.ROLES))
+        )
         body = json.dumps(model, sort_keys=True, allow_nan=False)
         path = root / "models" / f"{identity}.json"
         write_new(path, body)

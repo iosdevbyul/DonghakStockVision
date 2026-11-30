@@ -14,8 +14,10 @@ from donghak_stock_vision.models.metrics import baseline_scores, evaluate_metric
 from donghak_stock_vision.signals.dataset import population
 
 
-def metrics(labels: list[int], scores: list[float]) -> dict[str, Any]:
-    result = evaluate_metrics(labels, scores)
+def metrics(
+    labels: list[int], scores: list[float], *, threshold: float = THRESHOLD
+) -> dict[str, Any]:
+    result = evaluate_metrics(labels, scores, threshold=threshold)
     result.pop("calibration_bins")  # Keep the original report/identifiers untouched.
     c = result["confusion_matrix"]
     n, positives, negatives = result["n"], result["positive"], result["negative"]
