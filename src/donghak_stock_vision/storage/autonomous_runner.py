@@ -3,7 +3,6 @@
 import os
 import plistlib
 import resource
-import signal
 import subprocess
 import sys
 import time
@@ -12,6 +11,9 @@ from contextlib import closing
 from datetime import UTC
 from pathlib import Path
 from typing import Any
+
+from tris_local_ai import Configuration
+from tris_local_ai.coordinator import CoordinatorClient
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import require
@@ -28,6 +30,12 @@ from donghak_stock_vision.storage.autonomous_research import (
     status,
     terminals,
     worker,
+)
+from donghak_stock_vision.storage.compute_coordination import (
+    execution_budget,
+    group_exists,
+    shutdown_margin,
+    stop_group,
 )
 from donghak_stock_vision.storage.research_agent_factory import AuditedAgent, legacy_gemma
 from donghak_stock_vision.storage.research_resources import (
@@ -70,17 +78,6 @@ def worker_entry(
             confirm(root, pin)
         else:
             worker(root, pin, attempt)
-
-
-def _stop(child: subprocess.Popen[bytes]) -> None:
-    if child.poll() is not None:
-        return
-    os.killpg(child.pid, signal.SIGTERM)
-    try:
-        child.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        os.killpg(child.pid, signal.SIGKILL)
-        child.wait(timeout=5)
 
 
 def launch(
@@ -188,51 +185,90 @@ def launch(
     ]
     if gate:
         args.append("--gate")
-    began = time.monotonic()
+    client = CoordinatorClient(Configuration.load(), client="donghak-stock-vision")
+    margin = shutdown_margin()
+    workload = args[4]
     reason = None
     maximum_rss = 0
-    last_probe = began
-    with (logs / (attempt + ".log")).open("xb") as log:
-        os.chmod(log.name, 0o600)
-        child = subprocess.Popen(
-            args,
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            pass_fds=() if reservation_fd is None else (reservation_fd,),
-        )
+    code = None
+    began = time.monotonic()
+    finished = began
+    with client.reserve_compute_lease(workload) as lease:
+        start_remaining = lease.remaining_seconds()
         try:
-            while child.poll() is None:
-                if time.monotonic() - began > timeout:
-                    reason = "worker_timeout"
-                    break
-                output = _command(["/bin/ps", "-o", "rss=", "-p", str(child.pid)])
-                if output.isdigit():
-                    maximum_rss = max(maximum_rss, int(output))
-                    if int(output) > LIMITS["memory_mb"] * 1024:
-                        reason = "worker_memory_limit"
-                        break
-                elif child.poll() is None:
-                    reason = "worker_memory_probe_unknown"
-                    break
-                if time.monotonic() - last_probe >= 5:
-                    reason = resource_reason(root, resource_probe())
-                    last_probe = time.monotonic()
-                    if reason:
-                        break
-                time.sleep(0.25)
-        except BaseException:
-            _stop(child)
-            raise
-        if reason:
-            _stop(child)
-        code = child.wait(timeout=5)
+            timeout = execution_budget(lease, timeout, margin)
+        except ValueError:
+            # No worker was started; normal release is safe.
+            reason = "compute_lease_budget_insufficient"
+        if reason is None:
+            reason = resource_reason(root, resource_probe())
+        if reason is None:
+            try:
+                timeout = execution_budget(lease, timeout, margin)
+            except ValueError:
+                reason = "compute_lease_budget_insufficient"
+        if reason is None:
+            with (logs / (attempt + ".log")).open("xb") as log:
+                os.chmod(log.name, 0o600)
+                began = time.monotonic()
+                last_probe = began
+                child = subprocess.Popen(
+                    args,
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    pass_fds=() if reservation_fd is None else (reservation_fd,),
+                )
+                try:
+                    while child.poll() is None:
+                        if lease.remaining_seconds() <= margin:
+                            reason = "compute_lease_shutdown_margin"
+                            break
+                        if time.monotonic() - began > timeout:
+                            reason = "worker_timeout"
+                            break
+                        output = _command(["/bin/ps", "-o", "rss=", "-p", str(child.pid)])
+                        if output.isdigit():
+                            maximum_rss = max(maximum_rss, int(output))
+                            if int(output) > LIMITS["memory_mb"] * 1024:
+                                reason = "worker_memory_limit"
+                                break
+                        elif child.poll() is None:
+                            reason = "worker_memory_probe_unknown"
+                            break
+                        if time.monotonic() - last_probe >= 5:
+                            reason = resource_reason(root, resource_probe())
+                            last_probe = time.monotonic()
+                            if reason:
+                                break
+                        time.sleep(0.25)
+                finally:
+                    if child.poll() is None or group_exists(child.pid):
+                        stop_group(child)
+                code = child.wait(timeout=1)
+                if group_exists(child.pid):
+                    raise RuntimeError("compute_worker_group_exit_unverified")
+                finished = time.monotonic()
+                if reason is not None and code == 0:
+                    raise RuntimeError("compute_interrupted_worker_result_unverified")
+        end_remaining = lease.remaining_seconds()
+        if lease.expired or end_remaining <= 10:
+            raise RuntimeError("compute_lease_release_unverified")
+        audit = dict(
+            reservation_request_id=lease.request_id,
+            workload=lease.workload,
+            max_seconds=lease.max_seconds,
+            start_remaining_seconds=start_remaining,
+            end_remaining_seconds=end_remaining,
+            shutdown_margin_seconds=margin,
+        )
     return dict(
         returncode=code,
         reason=reason,
         maximum_rss_kb=maximum_rss,
-        wall_seconds=time.monotonic() - began,
+        wall_seconds=max(0.0, finished - began),
+        compute_reservation=audit | dict(release_confirmed=True),
     )
 
 
@@ -358,10 +394,10 @@ def run(
             parent_experiment = choice["parent_experiment"]
             if agent != "rule":
                 if agent == "gemma4":
-                    from donghak_stock_vision.storage.gemma_research import recover
+                    from donghak_stock_vision.storage.gemma_research import pending_requests
 
-                    if not recover(root, plan["agent_model_digest"]):
-                        paused = "gemma_release_unverified"
+                    if pending_requests(root):
+                        paused = "gemma_previous_request_unresolved"
                         break
                 selected_factory = legacy_gemma if agent_factory is None else agent_factory
                 gemma = selected_factory(root, plan)
@@ -375,12 +411,15 @@ def run(
                         reason=str(error),
                         request_id=gemma.audit.get("request_id"),
                     )
-                if strict_agent and decision["state"] == "fallback":
+                coordinated = getattr(gemma, "coordinated", False) is True
+                if (strict_agent or coordinated) and decision["state"] == "fallback":
                     with closing(AnalysisStore(root / DB)) as store:
                         store.put("autonomous_selection", decision | dict(state="rejected"))
                     paused = "research_agent_proposal_rejected"
                     break
-                if not gemma.unloaded:
+                if not gemma.unloaded and not (
+                    coordinated and getattr(gemma, "inference_completed", False) is True
+                ):
                     paused = (
                         "llm_release_unverified"
                         if agent == "managed"
@@ -389,25 +428,10 @@ def run(
                     with closing(AnalysisStore(root / DB)) as store:
                         store.put("autonomous_selection", decision | dict(state="blocked_unload"))
                     break
-                # Inference has ended and model release was verified before this
-                # fresh training-resource check. No worker exists during inference.
+                # Inference completion and reservation admission are distinct.
+                # The worker acquires its own lease before starting.
                 paused = resource_reason(root, resource_probe())
                 if paused:
-                    break
-            if plan["version"] in (
-                "autonomous_plan_v2",
-                "autonomous_plan_v3",
-                "autonomous_plan_v4",
-                "autonomous_plan_v5",
-                "autonomous_plan_v6",
-            ):
-                # Covers rule mode after an orphaned Gemma process, including a
-                # different study. Never start a learner alongside a resident LLM.
-                from donghak_stock_vision.storage.gemma_research import process_resources
-
-                resident = process_resources()
-                if not resident["verified"] or resident["rss_kb"] >= 256 * 1024:
-                    paused = "ollama_release_resources_unverified"
                     break
             chosen = next(c for c in view["candidates"] if c["experiment_id"] == selected)
             choice = chosen | dict(
@@ -418,7 +442,7 @@ def run(
                 else choice["selection_reason"],
                 parent_experiment=parent_experiment,
             )
-            decision.update(experiment_id=selected, training_started_after_unload=True)
+            decision.update(experiment_id=selected, compute_reservation_required=True)
             with closing(AnalysisStore(root / DB)) as store:
                 store.put("autonomous_selection", decision)
             selections.append(decision)

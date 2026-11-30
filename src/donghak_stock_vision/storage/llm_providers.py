@@ -14,10 +14,12 @@ from donghak_stock_vision.backtest.validation import require
 from donghak_stock_vision.models.llm_provider import LLMProvider, ModelConfig
 from donghak_stock_vision.storage.gemma_research import Ollama, process_resources
 from donghak_stock_vision.storage.research_resources import probe
+from donghak_stock_vision.storage.tris_local_ai_provider import TrisLocalAIProvider
 
 
 class OllamaProvider:
     def __init__(self, config: ModelConfig, transport: httpx.BaseTransport | None = None) -> None:
+        require(isinstance(transport, httpx.MockTransport), "legacy_ollama_test_only")
         self.config = config
         self.backend = Ollama(transport, model=config.model_id)
         self.previous_calls = 0
@@ -103,6 +105,10 @@ class OllamaProvider:
                 timeout=60,
             )
             loaded = self.backend.request("/api/ps")["models"]
+            self.metadata["resident_identity"] = [
+                {k: row.get(k) for k in ("name", "digest", "size_vram", "context_length")}
+                for row in loaded
+            ]
             require(
                 len(loaded) == 1
                 and loaded[0].get("digest") == c.revision
@@ -221,7 +227,10 @@ class OllamaProvider:
                 self.previous_calls += self.backend.calls
                 self.backend.close()
                 thread.join(timeout=3)
-                self.backend = Ollama(model=c.model_id)
+                self.backend = Ollama(
+                    transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+                    model=c.model_id,
+                )
             self.unloaded = self.backend.release(c.revision) and (
                 thread is None or not thread.is_alive()
             )
@@ -341,7 +350,9 @@ class ProviderFactory:
 
     def create(self, config: ModelConfig) -> LLMProvider:
         if config.provider_id == "ollama":
-            return OllamaProvider(config, self.transport)
+            if isinstance(self.transport, httpx.MockTransport):
+                return OllamaProvider(config, self.transport)
+            return TrisLocalAIProvider(config)
         return OpenAICompatibleProvider(config, self.credential, self.transport)
 
 

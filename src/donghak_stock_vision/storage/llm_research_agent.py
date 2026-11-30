@@ -30,6 +30,8 @@ class LLMResearchAgent:
         self.on_success = on_success
         self.audit: dict[str, Any] = {}
         self.unloaded = True
+        self.coordinated = getattr(provider, "coordinated", False) is True
+        self.inference_completed = False
 
     def proposal_input(self, view: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, Any]]:
         summary = prompt_view(view)
@@ -48,6 +50,7 @@ class LLMResearchAgent:
     def propose(self, view: dict[str, Any]) -> str:
         import shutil
 
+        self.inference_completed = False
         require(
             shutil.disk_usage(self.root).free >= 1024**3
             and sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file()) <= 512 * 1024**2,
@@ -91,6 +94,7 @@ class LLMResearchAgent:
             proposal = decode_gemma_proposal(text)
             chosen = self.validate(proposal, view)
             self.audit.update(state="accepted", proposal=proposal, selected=chosen)
+            self.inference_completed = True
             return chosen
         except Exception as error:
             import re
@@ -108,11 +112,16 @@ class LLMResearchAgent:
             self.audit.update(
                 metadata=self.provider.metadata,
                 unloaded=self.unloaded,
+                inference_completed=self.inference_completed,
                 finished_at=clock(),
                 wall_seconds=time.monotonic() - began,
             )
             self.provider.close()
             with closing(AnalysisStore(self.root / DB)) as store:
                 store.put("llm_proposal", self.audit)
-            if self.audit["state"] == "accepted" and self.unloaded and self.on_success is not None:
+            if (
+                self.audit["state"] == "accepted"
+                and (self.unloaded or (self.coordinated and self.inference_completed))
+                and self.on_success is not None
+            ):
                 self.on_success(self.audit)
