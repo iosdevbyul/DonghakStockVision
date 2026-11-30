@@ -27,6 +27,7 @@ from donghak_stock_vision.storage.research_resources import lock, probe, resourc
 from donghak_stock_vision.storage.research_studies import _file_sha256
 
 VERSION = "r10_relative_signal_v1"
+SPECIALIST_VERSION = "r10_regime_specialist_v1"
 ARMS = ("absolute", "relative_only", "combined")
 CANDIDATE = Candidate("r10_fixed_linear", "linear", 1.0, {"solver": "lbfgs", "class_weight": None})
 FIT_CEILING = 21
@@ -57,7 +58,19 @@ def source(request: dict[str, Any]) -> tuple[Path, dict[str, Any], dict[str, Any
 
 
 def register(request: dict[str, Any], root: Path, pins: Path) -> str:
-    old, frozen, _ = source(request)
+    specialist = request.get("version") == SPECIALIST_VERSION
+    if specialist:
+        from donghak_stock_vision.storage import regime_specialist_research
+
+        fields(request, "version r8_root r8_pins r9_root r9_pins signal_root signal_pins")
+        previous, _ = regime_specialist_research.prior(request)
+        old, frozen, _ = source(previous["request"])
+        require(
+            Path(request["signal_root"]).parent == old.parent,
+            "r10_specialist_source_scope",
+        )
+    else:
+        old, frozen, _ = source(request)
     require(
         root.parent == old.parent
         and all(p.is_absolute() and p.resolve() == p and not p.exists() for p in (root, pins))
@@ -66,7 +79,7 @@ def register(request: dict[str, Any], root: Path, pins: Path) -> str:
         "r10_output_scope",
     )
     plan = dict(
-        version=VERSION,
+        version=SPECIALIST_VERSION if specialist else VERSION,
         request=request,
         r8_plan=frozen["plan_id"],
         source_sha256={
@@ -80,6 +93,10 @@ def register(request: dict[str, Any], root: Path, pins: Path) -> str:
         evidence_kind="retrospective_development_only",
         **r3.FLAGS,
     )
+    if specialist:
+        signal_db = Path(request["signal_root"]) / DB
+        plan["source_sha256"][str(signal_db)] = _file_sha256(signal_db)
+        plan["signal_plan"] = read_pin(Path(request["signal_pins"]) / "plan.pin")
     root.mkdir(mode=0o700)
     (root / "models").mkdir(mode=0o700)
     pins.mkdir(mode=0o700)
@@ -94,7 +111,7 @@ def plan_for(root: Path, pin: str) -> dict[str, Any]:
     private_root(root)
     plan = oof._get(root, "r10_plan", pin)
     require(
-        plan["version"] == VERSION
+        plan["version"] in (VERSION, SPECIALIST_VERSION)
         and plan["arms"] == list(ARMS)
         and plan["candidate"] == CANDIDATE.to_dict()
         and plan["total_fit_ceiling"] == FIT_CEILING
@@ -197,7 +214,12 @@ def worker(root: Path, pin: str, attempt: str) -> None:
         not any(v["horizon"] == start["horizon"] for v in oof._records(root, "r10_result").values()),
         "r10_horizon_already_completed",
     )
-    study_horizon(root, plan, pin, start["horizon"])
+    if plan["version"] == SPECIALIST_VERSION:
+        from donghak_stock_vision.storage import regime_specialist_research
+
+        regime_specialist_research.study(root, plan, pin, start["horizon"])
+    else:
+        study_horizon(root, plan, pin, start["horizon"])
 
 
 def run(root: Path, pin: str) -> dict[str, Any]:
