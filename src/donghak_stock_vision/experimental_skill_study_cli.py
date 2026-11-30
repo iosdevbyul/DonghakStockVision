@@ -39,9 +39,10 @@ def compare(
     adaptive: bool = True,
     skip_legacy_baseline: bool = False,
     previous: list[tuple[Path, Path]] | None = None,
+    regime_experience: tuple[Path, Path] | None = None,
 ) -> dict[str, Any]:
     with lock(root, ".skill-study.lock"):
-        return _compare(root, pin, adaptive, skip_legacy_baseline, previous or [])
+        return _compare(root, pin, adaptive, skip_legacy_baseline, previous or [], regime_experience)
 
 
 def _compare(
@@ -50,6 +51,7 @@ def _compare(
     adaptive: bool,
     skip_legacy_baseline: bool,
     previous: list[tuple[Path, Path]],
+    regime_experience: tuple[Path, Path] | None = None,
 ) -> dict[str, Any]:
     frozen = load(root, pin)
     if frozen["version"] != VERSION or not root.name.startswith("skill-experiment-"):
@@ -62,6 +64,15 @@ def _compare(
         raise ValueError("skill_confirmation_guard")
     details: list[dict[str, Any]] = []
     prior_rows, persistent, lineage = restore(previous, frozen, data, session_details=details)
+    advisory: dict[str, Any] | None = None
+    advice: list[dict[str, Any]] = []
+    if regime_experience is not None:
+        if not adaptive:
+            raise ValueError("regime_experience_requires_adaptive")
+        from donghak_stock_vision.storage import regime_experience as memory
+
+        advisory = memory.restore(*regime_experience, frozen["request"]["horizon"])
+        advice = memory.compact(advisory)
     historical_rows = [row for row in frozen["memory"] if scope(row, frozen["request"])]
     excluded = {
         digest(row["config"])
@@ -78,6 +89,8 @@ def _compare(
     selection_scope = dict(sources=lineage, allowed=sorted(allowed), adaptive=adaptive)
     if planner is not None:
         selection_scope["planner"] = planner
+    if advisory is not None:
+        selection_scope["regime_advisory"] = advisory
     # Freeze the external lineage and actual selection scope before any inference.
     from donghak_stock_vision.storage.krx_backfill import write_new
 
@@ -138,6 +151,7 @@ def _compare(
                     "leader": None,
                     "skill_historical": historical,
                     "skill_persistent": persistent,
+                    "skill_regime_advice": advice,
                     "skill_learned_policy": bool(previous),
                     "skill_initial_plan": planner,
                     "skill_plan_step": step,
@@ -173,6 +187,7 @@ def _compare(
         historical_experiences=historical,
         persistent_experiences=persistent,
         persistent_sources=lineage,
+        regime_advisory=advisory,
         experience_scope_pin=digest(selection_scope),
         research_planner=planner,
         adaptive_decisions=[a["adaptive_decision"] for a in audits if "adaptive_decision" in a],
@@ -208,6 +223,7 @@ def main() -> None:
     parser.add_argument("--grounded-control", action="store_true")
     parser.add_argument("--skip-legacy-baseline", action="store_true")
     parser.add_argument("--previous", action="append", nargs=2, type=Path, default=[])
+    parser.add_argument("--regime-experience", nargs=2, type=Path)
     args = parser.parse_args()
     if not args.root.name.startswith("skill-experiment-"):
         parser.error("root must start with skill-experiment-")
@@ -221,6 +237,7 @@ def main() -> None:
         adaptive=not args.grounded_control,
         skip_legacy_baseline=args.skip_legacy_baseline,
         previous=[(root, pin) for root, pin in args.previous],
+        regime_experience=tuple(args.regime_experience) if args.regime_experience else None,
     )
     print(json.dumps(result, indent=2))
 
