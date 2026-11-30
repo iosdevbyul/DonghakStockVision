@@ -12,7 +12,7 @@ from donghak_stock_vision.models import predictive_research as metrics
 from donghak_stock_vision.models import regime_specialists as router
 from donghak_stock_vision.models import research_v2
 from donghak_stock_vision.models.experiment import predict_candidate
-from donghak_stock_vision.models.regime_ensemble import REGIMES, require_disjoint, trend
+from donghak_stock_vision.models.regime_ensemble import REGIMES, require_disjoint
 from donghak_stock_vision.models.stock_generalization import regime
 from donghak_stock_vision.storage import oof_research as oof
 from donghak_stock_vision.storage import predictive_research as r3
@@ -32,8 +32,9 @@ def prior(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     plan = signals.plan_for(root, pin)
     require(
         plan["version"] == signals.VERSION
-        and plan["request"] == {k: request[k] for k in plan["request"]}
-        | {"version": signals.VERSION},
+        and plan["request"] == (
+            {k: request[k] for k in plan["request"]} | {"version": signals.VERSION}
+        ),
         "r10_specialist_prior_plan",
     )
     models = oof._records(root, "oof_checkpoint")
@@ -153,7 +154,12 @@ def study(root: Path, plan: dict[str, Any], pin: str, h: int) -> None:
     request = plan["request"]
     signal_plan, results = prior(request)
     old, frozen, origin = signals.source(signal_plan["request"])
-    require(frozen["plan_id"] == plan["r8_plan"], "r10_specialist_r8_binding")
+    require(
+        frozen["plan_id"] == plan["r8_plan"]
+        and read_pin(Path(request["signal_pins"]) / "plan.pin") == plan["signal_plan"]
+        and all(_file_sha256(Path(p)) == sha for p, sha in plan["source_sha256"].items()),
+        "r10_specialist_source_binding",
+    )
     retained = next(r for r in results.values() if r["horizon"] == h)
     train_snapshot, _ = _snapshot(
         origin["sources"][0], "train", origin["training_tickers"]["16"]
