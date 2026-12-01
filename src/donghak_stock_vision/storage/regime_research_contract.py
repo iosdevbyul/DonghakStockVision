@@ -126,8 +126,7 @@ def prior(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     plan = plan_for(root, pin)
     require(
         plan["version"] == VERSION
-        and plan["request"]
-        == ({k: request[k] for k in plan["request"]} | {"version": VERSION}),
+        and plan["request"] == ({k: request[k] for k in plan["request"]} | {"version": VERSION}),
         "r10_specialist_prior_plan",
     )
     models = oof._records(root, "oof_checkpoint")
