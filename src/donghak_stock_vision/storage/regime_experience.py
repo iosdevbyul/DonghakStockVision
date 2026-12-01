@@ -7,7 +7,7 @@ from donghak_stock_vision.backtest.validation import require
 from donghak_stock_vision.data.learning import digest
 from donghak_stock_vision.storage import oof_research as oof
 from donghak_stock_vision.storage import predictive_research as r3
-from donghak_stock_vision.storage import regime_research_contract as signals
+from donghak_stock_vision.storage import regime_research_sources as signals
 from donghak_stock_vision.storage import stacking_calibration as r9
 from donghak_stock_vision.storage.autonomous_research import DB
 from donghak_stock_vision.storage.krx_backfill import read_pin

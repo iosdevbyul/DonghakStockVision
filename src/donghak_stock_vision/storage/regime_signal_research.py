@@ -19,23 +19,23 @@ from donghak_stock_vision.storage import stacking_calibration as r9
 from donghak_stock_vision.storage.autonomous_research import clock
 from donghak_stock_vision.storage.failure_feedback_source import _snapshot
 from donghak_stock_vision.storage.krx_backfill import write_new
-from donghak_stock_vision.storage.regime_research_contract import (
+from donghak_stock_vision.storage.regime_research_sources import (
     ARMS,
     CANDIDATE,
     SPECIALIST_VERSION,
     WORKER_SECONDS,
     project,
 )
-from donghak_stock_vision.storage.regime_research_contract import (
+from donghak_stock_vision.storage.regime_research_sources import (
     VERSION as VERSION,
 )
-from donghak_stock_vision.storage.regime_research_contract import (
+from donghak_stock_vision.storage.regime_research_sources import (
     plan_for as plan_for,
 )
-from donghak_stock_vision.storage.regime_research_contract import (
+from donghak_stock_vision.storage.regime_research_sources import (
     register as register,
 )
-from donghak_stock_vision.storage.regime_research_contract import (
+from donghak_stock_vision.storage.regime_research_sources import (
     source as source,
 )
 from donghak_stock_vision.storage.research_resources import lock, probe, resource_reason
