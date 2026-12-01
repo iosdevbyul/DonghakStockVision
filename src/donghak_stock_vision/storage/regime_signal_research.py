@@ -23,15 +23,24 @@ from donghak_stock_vision.storage.regime_research_contract import (
     ARMS,
     CANDIDATE,
     SPECIALIST_VERSION,
-    VERSION as VERSION,
     WORKER_SECONDS,
-    plan_for as plan_for,
     project,
+)
+from donghak_stock_vision.storage.regime_research_contract import (
+    VERSION as VERSION,
+)
+from donghak_stock_vision.storage.regime_research_contract import (
+    plan_for as plan_for,
+)
+from donghak_stock_vision.storage.regime_research_contract import (
     register as register,
+)
+from donghak_stock_vision.storage.regime_research_contract import (
     source as source,
 )
 from donghak_stock_vision.storage.research_resources import lock, probe, resource_reason
 from donghak_stock_vision.storage.research_studies import _file_sha256
+
 
 def study_horizon(root: Path, plan: dict[str, Any], pin: str, h: int) -> None:
     old, frozen, origin = source(plan["request"])

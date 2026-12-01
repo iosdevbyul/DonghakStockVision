@@ -22,6 +22,7 @@ from donghak_stock_vision.storage.failure_feedback_source import _snapshot
 from donghak_stock_vision.storage.krx_backfill import read_pin
 from donghak_stock_vision.storage.research_studies import _file_sha256
 
+
 def population(rows: list[Sample]) -> dict[str, Any]:
     facts = [
         dict(
