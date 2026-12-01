@@ -16,42 +16,11 @@ from donghak_stock_vision.models.regime_ensemble import REGIMES, require_disjoin
 from donghak_stock_vision.models.stock_generalization import regime
 from donghak_stock_vision.storage import oof_research as oof
 from donghak_stock_vision.storage import predictive_research as r3
-from donghak_stock_vision.storage import regime_signal_research as signals
+from donghak_stock_vision.storage import regime_research_contract as signals
 from donghak_stock_vision.storage import stacking_calibration as r9
 from donghak_stock_vision.storage.failure_feedback_source import _snapshot
 from donghak_stock_vision.storage.krx_backfill import read_pin
 from donghak_stock_vision.storage.research_studies import _file_sha256
-
-VERSION = "r10_regime_specialist_v1"
-
-
-def prior(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    root = Path(request["signal_root"])
-    pin = read_pin(Path(request["signal_pins"]) / "plan.pin")
-    plan = signals.plan_for(root, pin)
-    require(
-        plan["version"] == signals.VERSION
-        and plan["request"]
-        == ({k: request[k] for k in plan["request"]} | {"version": signals.VERSION}),
-        "r10_specialist_prior_plan",
-    )
-    models = oof._records(root, "oof_checkpoint")
-    results = oof._records(root, "r10_result")
-    require(
-        len(models) == 21
-        and len(results) == 2
-        and {r["horizon"] for r in results.values()} == {1, 5}
-        and all(all(r[k] is False for k in r3.FLAGS) for r in results.values()),
-        "r10_specialist_prior_complete",
-    )
-    for m in models.values():
-        path = root / m["checkpoint"]
-        require(
-            path.parent == root / "models" and _file_sha256(path) == m["model_id"],
-            "r10_specialist_checkpoint",
-        )
-    return plan, results
-
 
 def population(rows: list[Sample]) -> dict[str, Any]:
     facts = [
@@ -159,7 +128,7 @@ def evaluate(value: dict[str, Any], history: list[list[dict[str, Any]]], h: int)
 
 def study(root: Path, plan: dict[str, Any], pin: str, h: int) -> None:
     request = plan["request"]
-    signal_plan, results = prior(request)
+    signal_plan, results = signals.prior(request)
     old, frozen, origin = signals.source(signal_plan["request"])
     require(
         frozen["plan_id"] == plan["r8_plan"]
