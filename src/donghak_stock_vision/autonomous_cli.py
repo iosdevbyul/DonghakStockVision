@@ -63,6 +63,10 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "calibration-worker",
             "calibration-run",
             "calibration-report",
+            "regime-register",
+            "regime-worker",
+            "regime-run",
+            "regime-report",
         ),
     )
     p.add_argument("--selection-policy", choices=("predeclared", "robust"), default="predeclared")
@@ -93,6 +97,34 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
 
 
 def run_command(args: argparse.Namespace) -> int:
+    if args.action.startswith("regime-"):
+        from donghak_stock_vision.storage import regime_signal_research
+
+        if args.action == "regime-worker":
+            require(args.plan is not None and args.attempt is not None, "r10_worker_reference")
+            worker_entry(args.root, args.plan, args.attempt, consumer=regime_signal_research.worker)
+            return 0
+        if args.action == "regime-register":
+            require(
+                args.request is not None
+                and args.request_pin_file is not None
+                and args.pins_root is not None,
+                "r10_registration_reference",
+            )
+            request = document(str(args.request))
+            require(digest(request) == read_pin(args.request_pin_file), "r10_request_pin")
+            regime_signal_research.register(request, args.root, args.pins_root)
+            print(json.dumps({"state": "REGISTERED"}))
+            return 0
+        require(args.plan_pin_file is not None, "r10_plan_pin_required")
+        pin = read_pin(args.plan_pin_file)
+        if args.action == "regime-report":
+            value = regime_signal_research.report(args.root, pin)
+            print(json.dumps({"fits": len(value["models"]), "horizons": len(value["results"])}))
+            return 0
+        result = regime_signal_research.run(args.root, pin)
+        print(json.dumps(result))
+        return int(result["state"] != "COMPLETE")
     if args.action.startswith("calibration-"):
         from donghak_stock_vision.storage import stacking_calibration
 
