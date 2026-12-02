@@ -11,7 +11,7 @@ def rows(prefix: str) -> list[dict[str, Any]]:
     labels = [0, 1, 0, 1]
     baseline = [0.2, 0.4, 0.6, 0.8]
     improved = [0.1, 0.9, 0.2, 0.8]
-    return [
+    result: list[dict[str, Any]] = [
         {
             "sample_id": f"{prefix}-{i}",
             "input_date": f"2023-01-{i + 2:02d}",
@@ -21,6 +21,7 @@ def rows(prefix: str) -> list[dict[str, Any]]:
         }
         for i, (label, base, score) in enumerate(zip(labels, baseline, improved, strict=True))
     ]
+    return result
 
 
 def fixtures() -> tuple[
@@ -29,10 +30,10 @@ def fixtures() -> tuple[
     dict[str, dict[str, Any]],
     dict[str, dict[str, Any]],
 ]:
-    results = {}
-    checkpoints = {}
-    inferences = {}
-    audits = {}
+    results: dict[str, dict[str, Any]] = {}
+    checkpoints: dict[str, dict[str, Any]] = {}
+    inferences: dict[str, dict[str, Any]] = {}
+    audits: dict[str, dict[str, Any]] = {}
     for arm in ("control", "experience"):
         attempt = f"{arm}-attempt"
         model_id = f"{arm}-model"
