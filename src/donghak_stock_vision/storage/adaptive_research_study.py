@@ -8,6 +8,7 @@ from donghak_stock_vision.backtest.validation import fields, require
 from donghak_stock_vision.models import adaptive_research_policy as policy
 from donghak_stock_vision.models.llm_provider import ModelConfig
 from donghak_stock_vision.models.service import provenance
+from donghak_stock_vision.storage import adaptive_research_evaluation as evaluation
 from donghak_stock_vision.storage import adaptive_research_fitting as fitting
 from donghak_stock_vision.storage import oof_research as oof
 from donghak_stock_vision.storage import predictive_research as r3
@@ -208,8 +209,17 @@ def report(root: Path, pin: str) -> dict[str, Any]:
         a["returncode"] == 0 and not a["reason"] and a["compute_reservation"]["release_confirmed"]
         for a in audits.values()
     )
+    detailed = evaluation.describe(
+        results, checkpoints, inference, audits, plan["request"]["budget"]
+    )
+    require(detailed["model_fit_count"] == len(checkpoints), "r11_fit_accounting")
+    completed = completed and all(
+        detailed["arms"][arm]["completed_experiments"] == plan["request"]["budget"]
+        for arm in ARMS
+    )
     return dict(
         state="COMPLETE" if completed else "INCOMPLETE",
+        evaluation=detailed,
         plan=pin,
         horizon=plan["horizon"],
         arms={arm: history(root, arm) for arm in ARMS},
