@@ -206,6 +206,7 @@ def launch(
     began = time.monotonic()
     finished = began
     with client.reserve_compute_lease(workload) as lease:
+        lease_wait_seconds = time.monotonic() - began
         start_remaining = lease.remaining_seconds()
         try:
             timeout = execution_budget(lease, timeout, margin)
@@ -269,6 +270,7 @@ def launch(
             raise RuntimeError("compute_lease_release_unverified")
         audit = dict(
             reservation_request_id=lease.request_id,
+            queue_wait_seconds=lease_wait_seconds,
             workload=lease.workload,
             max_seconds=lease.max_seconds,
             start_remaining_seconds=start_remaining,

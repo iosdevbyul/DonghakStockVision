@@ -1,10 +1,13 @@
 """Explicit paired R11 research, with separate inference and compute reservations."""
 
 import os
+import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from donghak_stock_vision.backtest.validation import fields, require
+from donghak_stock_vision.data.learning import digest
 from donghak_stock_vision.models import adaptive_research_policy as policy
 from donghak_stock_vision.models.llm_provider import ModelConfig
 from donghak_stock_vision.models.service import provenance
@@ -14,13 +17,15 @@ from donghak_stock_vision.storage import oof_research as oof
 from donghak_stock_vision.storage import predictive_research as r3
 from donghak_stock_vision.storage import regime_experience
 from donghak_stock_vision.storage import regime_research_sources as sources
-from donghak_stock_vision.storage.autonomous_research import DB, private_root
+from donghak_stock_vision.storage.analysis import ReadOnlyAnalysisStore
+from donghak_stock_vision.storage.autonomous_research import DB, clock, private_root
 from donghak_stock_vision.storage.krx_backfill import read_pin, write_new
 from donghak_stock_vision.storage.research_resources import lock
 from donghak_stock_vision.storage.research_studies import _file_sha256
 from donghak_stock_vision.storage.tris_local_ai_provider import TrisLocalAIProvider
 
 VERSION = "r11_adaptive_research_v1"
+EXECUTION_VERSION = "r11_audited_slots_v1"
 ARMS = ("control", "experience")
 
 
@@ -56,6 +61,8 @@ def register(request: dict[str, Any], root: Path, pins: Path) -> str:
     )
     plan = dict(
         version=VERSION,
+        execution_version=EXECUTION_VERSION,
+        selection_rule=evaluation.SELECTION_RULE,
         request=request,
         horizon=request["horizon"],
         source_request=prior["request"],
@@ -81,6 +88,9 @@ def checked(root: Path, pin: str) -> dict[str, Any]:
     plan = oof._get(root, "r11_plan", pin)
     require(
         plan["version"] == VERSION
+        and plan.get("execution_version") == EXECUTION_VERSION
+        and plan.get("selection_rule") == evaluation.SELECTION_RULE
+        and plan["total_fit_ceiling"] == 2 * plan["request"]["budget"] * 9
         and plan["catalog"] == list(policy.CATALOG)
         and plan["code"] == provenance()
         and all(plan[k] is False for k in r3.FLAGS)
@@ -90,35 +100,45 @@ def checked(root: Path, pin: str) -> dict[str, Any]:
     return plan
 
 
-def feedback(result: dict[str, Any]) -> dict[str, Any]:
-    folds = []
-    for fold in result["folds"]:
-        model = fold["metrics"]["metrics"]
-        rf = fold["baseline"]["metrics"]
-        folds.append(
-            dict(
-                role=fold["role"],
-                n=model["n"],
-                covered=fold["covered"],
-                accuracy=model["accuracy"],
-                ba=model["balanced_accuracy"],
-                ap=model["pr_auc_ap"],
-                brier=model["brier_score"],
-                rf_ap=rf["pr_auc_ap"],
-                rf_ba=rf["balanced_accuracy"],
-            )
-        )
-    return dict(candidate=result["candidate"], metrics=folds)
+def _record(
+    root: Path,
+    kind: str,
+    key: str,
+    field: str,
+) -> dict[str, Any] | None:
+    found = [
+        (identity, item)
+        for identity, item in oof._records(root, kind).items()
+        if item[field] == key
+    ]
+    require(len(found) <= 1, "r11_duplicate_record")
+    if not found:
+        return None
+    identity, item = found[0]
+    return item | {"record_id": identity}
+
+
+def _advice(plan: dict[str, Any], arm: str) -> list[dict[str, Any]]:
+    if arm == "control":
+        return []
+    evidence = plan["advisory"]
+    return [
+        dict(experience_id=evidence["experience_id"], **lesson)
+        for lesson in regime_experience.compact(evidence)
+    ]
 
 
 def worker(root: Path, pin: str, attempt: str) -> None:
     plan = checked(root, pin)
     proposal = oof._get(root, "r11_attempt", attempt)
+    started = _record(root, "r11_worker_started", attempt, "attempt")
     require(
         proposal["plan"] == pin
+        and started is not None
+        and started["plan"] == pin
         and proposal["arm"] in ARMS
         and proposal["candidate"] in policy.CATALOG
-        and not any(r["attempt"] == attempt for r in oof._records(root, "r11_result").values()),
+        and _record(root, "r11_result", attempt, "attempt") is None,
         "r11_attempt_binding",
     )
     result = fitting.study(root, plan, attempt, proposal["candidate"])
@@ -130,103 +150,264 @@ def worker(root: Path, pin: str, attempt: str) -> None:
     )
 
 
-def history(root: Path, arm: str) -> list[dict[str, Any]]:
-    rows = sorted(
-        (r for r in oof._records(root, "r11_result").values() if r["arm"] == arm),
-        key=lambda r: r["step"],
+def _failure(error: Exception) -> str:
+    reason = str(error)
+    return reason if reason.isascii() and reason.isidentifier() else type(error).__name__
+
+
+def _feedback(result: dict[str, Any]) -> list[dict[str, Any]]:
+    panels = []
+    for fold in result["folds"]:
+        v, rf = fold["metrics"]["metrics"], fold["baseline"]["metrics"]
+        a, b = v["balanced_accuracy"], rf["balanced_accuracy"]
+        p, q = v["pr_auc_ap"], rf["pr_auc_ap"]
+        panels.append(
+            dict(
+                fold=fold["role"],
+                correct=v["correct"],
+                n=v["n"],
+                covered=fold["covered"],
+                rf_fallback=v["n"] - fold["covered"],
+                ba_delta=round(a - b, 5),
+                ap_delta=round(p - q, 5),
+                stable=a >= b and p >= q,
+                below_rf=[name for name, value in (("BA", a - b), ("AP", p - q)) if value < 0],
+                brier_delta=round(v["brier_score"] - rf["brier_score"], 5),
+                fpr=round(v["fpr"], 4),
+                up_recall=round(v["recall"], 4),
+                down_recall=round(v["down_recall"], 4),
+                up_fraction=round(v["up_prediction_rate"], 4),
+            )
+        )
+    return panels
+
+
+def _fit_cost(root: Path, result: dict[str, Any]) -> float:
+    ids = {m["identity"] for fold in result["folds"] for m in fold["models"]}
+    return float(
+        sum(
+            v["fit_seconds"]
+            for v in oof._records(root, "oof_checkpoint").values()
+            if v["identity"] in ids
+        )
     )
-    return [feedback(r) for r in rows]
+
+
+def _history(root: Path, pin: str, arm: str, before: int) -> list[dict[str, Any]]:
+    rows = []
+    for step in range(before):
+        slot = digest(dict(plan=pin, arm=arm, step=step))
+        inference = _record(root, "r11_inference", slot, "slot")
+        if inference is None:
+            continue
+        attempt = _record(root, "r11_attempt", slot, "slot")
+        if attempt is None:
+            rows.append(
+                dict(
+                    candidate=None,
+                    experiment_id=None,
+                    state=inference["state"],
+                    failure=inference.get("failure"),
+                )
+            )
+            continue
+        audit = _record(root, "r11_audit", attempt["record_id"], "attempt")
+        result = _record(root, "r11_result", attempt["record_id"], "attempt")
+        good = (
+            audit is not None
+            and _released(audit)
+            and not audit["returncode"]
+            and not audit["reason"]
+        )
+        rows.append(
+            dict(
+                candidate=attempt["candidate"],
+                experiment_id=attempt["record_id"],
+                state="completed" if good and result else "failed",
+                panels=_feedback(result) if good and result and audit else [],
+                fit_seconds=round(_fit_cost(root, result), 3) if good and result else None,
+                worker_seconds=round(audit["wall_seconds"], 3) if audit else None,
+                inference_seconds=inference["metadata"].get("inference_seconds"),
+                hypothesis=inference["selection"]["hypothesis"],
+                failure=None
+                if good and result
+                else (audit or {}).get("reason") or "r11_missing_verified_result",
+            )
+        )
+    return rows
+
+
+def _infer(
+    root: Path,
+    pin: str,
+    plan: dict[str, Any],
+    slot: str,
+    arm: str,
+    step: int,
+) -> dict[str, Any] | None:
+    original = _record(root, "r11_inference", slot, "slot")
+    if original is not None:
+        return original
+    if _record(root, "r11_inference_started", slot, "slot") is not None:
+        return None
+    history = _history(root, pin, arm, step)
+    advice = _advice(plan, arm)
+    prompt, schema = policy.prompt(history, advice, plan["horizon"])
+    config = ModelConfig(**plan["request"]["model"])
+    started = oof._put(
+        root,
+        "r11_inference_started",
+        dict(
+            slot=slot,
+            plan=pin,
+            arm=arm,
+            step=step,
+            started_at=clock(),
+            prompt_digest=digest({"prompt": prompt, "schema": schema}),
+            evidence=policy.citations(history, advice),
+        ),
+    )
+    provider: TrisLocalAIProvider | None = None
+    record: dict[str, Any] = dict(slot=slot, plan=pin, arm=arm, step=step, started=started)
+    before = time.monotonic()
+    try:
+        provider = TrisLocalAIProvider(config)
+        raw = provider.generate(prompt, schema)
+        require(provider.inference_completed, "r11_inference_unverified")
+        candidate, selection = policy.choose(raw, history, advice)
+        record.update(state="accepted", candidate=candidate, selection=selection)
+    except Exception as error:
+        reason = _failure(error)
+        record.update(
+            state="rejected",
+            failure=reason,
+            uncertain=reason
+            in {
+                "llm_coordinator_outcome_unknown",
+                "llm_coordinator_unavailable",
+            },
+        )
+    finally:
+        if provider is not None:
+            provider.close()
+        record.update(
+            metadata=provider.metadata if provider else {},
+            elapsed_seconds=time.monotonic() - before,
+            finished_at=clock(),
+        )
+        identity = oof._put(root, "r11_inference", record)
+    return record | {"record_id": identity}
+
+
+def _released(audit: dict[str, Any]) -> bool:
+    return audit.get("compute_reservation", {}).get("release_confirmed") is True
+
+
+def _execute_slot(
+    root: Path,
+    pin: str,
+    plan: dict[str, Any],
+    arm: str,
+    step: int,
+    fd: int,
+) -> str | None:
+    from donghak_stock_vision.storage.autonomous_runner import launch
+
+    slot = digest(dict(plan=pin, arm=arm, step=step))
+    inference = _infer(root, pin, plan, slot, arm, step)
+    if inference is None:
+        return "r11_interrupted_inference"
+    if inference.get("uncertain"):
+        return "r11_inference_outcome_unverified"
+    if inference["state"] != "accepted":
+        return None
+    request = dict(
+        plan=pin,
+        slot=slot,
+        arm=arm,
+        step=step,
+        candidate=inference["candidate"],
+        inference=inference["record_id"],
+    )
+    existing = _record(root, "r11_attempt", slot, "slot")
+    attempt = oof._put(root, "r11_attempt", request) if existing is None else existing["record_id"]
+    require(existing is None or existing == request | {"record_id": attempt}, "r11_attempt_changed")
+    audit = _record(root, "r11_audit", attempt, "attempt")
+    if audit is not None:
+        return None if _released(audit) else "r11_worker_release_unverified"
+    if _record(root, "r11_worker_started", attempt, "attempt") is not None:
+        return "r11_interrupted_worker"
+    oof._put(root, "r11_worker_started", dict(plan=pin, attempt=attempt, at=clock()))
+    began = time.monotonic()
+    try:
+        execution = launch(
+            root, pin, attempt, adaptive_research=True, reservation_fd=fd, timeout_seconds=240
+        )
+    except Exception as error:
+        execution = dict(
+            returncode=None,
+            reason=_failure(error),
+            wall_seconds=0.0,
+            compute_reservation={"release_confirmed": False},
+        )
+    oof._put(
+        root,
+        "r11_audit",
+        execution | dict(attempt=attempt, elapsed_seconds=time.monotonic() - began, at=clock()),
+    )
+    return None if _released(execution) else "r11_worker_release_unverified"
 
 
 def run(root: Path, pin: str) -> dict[str, Any]:
-    from donghak_stock_vision.storage.autonomous_runner import launch
-
     plan = checked(root, pin)
-    config = ModelConfig(**plan["request"]["model"])
+    blocked = None
     with lock(root, ".runner.lock"), lock(root.parent, ".autonomous-heavy-work.lock") as fd:
         with lock(root, ".worker.lock"):
             pass
-        require(
-            not oof._records(root, "r11_attempt") and not oof._records(root, "r11_inference"),
-            "r11_fresh_run_required",
-        )
         for step in range(plan["request"]["budget"]):
-            # Alternate ordering to reduce systematic thermal/order bias.
             for arm in ARMS if step % 2 == 0 else tuple(reversed(ARMS)):
-                prior = history(root, arm)
-                advice = regime_experience.compact(plan["advisory"]) if arm == "experience" else []
-                prompt, schema = policy.prompt(prior, advice, plan["horizon"])
-                provider = TrisLocalAIProvider(config)
-                audit: dict[str, Any] = dict(arm=arm, step=step, plan=pin, state="started")
-                oof._put(root, "r11_inference_started", audit)
-                try:
-                    raw = provider.generate(prompt, schema)
-                    require(provider.inference_completed, "r11_inference_unverified")
-                    candidate, reason = policy.choose(raw, prior)
-                    audit.update(state="accepted", candidate=candidate, reason=reason)
-                except Exception as error:
-                    audit.update(state="rejected", reason=str(error)[:200])
-                    return dict(state="BLOCKED", arm=arm, step=step, reason=audit["reason"])
-                finally:
-                    provider.close()
-                    oof._put(root, "r11_inference", audit | dict(metadata=provider.metadata))
-                attempt = oof._put(
-                    root,
-                    "r11_attempt",
-                    dict(plan=pin, arm=arm, step=step, candidate=candidate),
-                )
-                execution = launch(
-                    root,
-                    pin,
-                    attempt,
-                    adaptive_research=True,
-                    reservation_fd=fd,
-                    timeout_seconds=240,
-                )
-                oof._put(root, "r11_audit", execution | dict(attempt=attempt))
-                if execution["reason"] or execution["returncode"] != 0:
-                    return dict(state="BLOCKED", arm=arm, step=step, reason="r11_worker_failed")
-    return report(root, pin)
+                reason = _execute_slot(root, pin, plan, arm, step, fd)
+                if reason is not None:
+                    blocked = dict(arm=arm, step=step, reason=reason)
+                    break
+            if blocked is not None:
+                break
+    result = report(root, pin)
+    return result if blocked is None else result | dict(state="BLOCKED", blocked=blocked)
 
 
 def report(root: Path, pin: str) -> dict[str, Any]:
     plan = checked(root, pin)
-    results = oof._records(root, "r11_result")
-    audits = oof._records(root, "r11_audit")
-    inference = oof._records(root, "r11_inference")
-    checkpoints = oof._records(root, "oof_checkpoint")
-    for model in checkpoints.values():
+    with closing(ReadOnlyAnalysisStore(root / DB)) as store:
+        store.connection.execute("BEGIN")
+        rows = {
+            kind: dict(store.all(kind))
+            for kind in (
+                "r11_attempt",
+                "r11_worker_started",
+                "r11_result",
+                "r11_audit",
+                "r11_inference_started",
+                "r11_inference",
+                "r11_fit_binding",
+                "oof_fit_started",
+                "oof_checkpoint",
+            )
+        }
+    for model in rows["oof_checkpoint"].values():
         path = root / model["checkpoint"]
         require(
-            path.parent == root / "models" and _file_sha256(path) == model["model_id"],
+            path.parent == root / "models"
+            and path.resolve() == path
+            and _file_sha256(path) == model["model_id"],
             "r11_checkpoint_integrity",
         )
-    completed = (
-        all(len(history(root, arm)) == plan["request"]["budget"] for arm in ARMS)
-        and len(audits) == len(results)
-        and all(
-            a["returncode"] == 0
-            and not a["reason"]
-            and a["compute_reservation"]["release_confirmed"]
-            for a in audits.values()
-        )
-    )
-    detailed = evaluation.describe(
-        results, checkpoints, inference, audits, plan["request"]["budget"]
-    )
-    require(detailed["model_fit_count"] == len(checkpoints), "r11_fit_accounting")
-    completed = completed and all(
-        detailed["arms"][arm]["completed_experiments"] == plan["request"]["budget"] for arm in ARMS
-    )
+    detailed = evaluation.describe(rows, plan["request"]["budget"], pin, plan["horizon"])
     return dict(
-        state="COMPLETE" if completed else "INCOMPLETE",
+        state=detailed["state"],
         evaluation=detailed,
         plan=pin,
         horizon=plan["horizon"],
-        arms={arm: history(root, arm) for arm in ARMS},
-        inference=list(inference.values()),
-        compute=list(audits.values()),
-        actual_fits=len(checkpoints),
         evidence_kind="reused_chronological_development_not_independent",
         **r3.FLAGS,
     )
