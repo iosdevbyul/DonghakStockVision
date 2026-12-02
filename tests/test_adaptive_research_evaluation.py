@@ -42,9 +42,7 @@ def fixtures() -> tuple[
             "arm": arm,
             "step": 0,
             "candidate": {"id": "relative_only-c1", "value": 1.0},
-            "folds": [
-                {"role": "0", "rows": rows(arm), "covered": 4, "models": [model_id]}
-            ],
+            "folds": [{"role": "0", "rows": rows(arm), "covered": 4, "models": [model_id]}],
         }
         checkpoints[arm] = {"model_id": model_id, "fit_seconds": 1.5}
         inferences[arm] = {"arm": arm, "state": "accepted"}

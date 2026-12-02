@@ -118,9 +118,7 @@ def worker(root: Path, pin: str, attempt: str) -> None:
         proposal["plan"] == pin
         and proposal["arm"] in ARMS
         and proposal["candidate"] in policy.CATALOG
-        and not any(
-            r["attempt"] == attempt for r in oof._records(root, "r11_result").values()
-        ),
+        and not any(r["attempt"] == attempt for r in oof._records(root, "r11_result").values()),
         "r11_attempt_binding",
     )
     result = fitting.study(root, plan, attempt, proposal["candidate"])
@@ -203,19 +201,22 @@ def report(root: Path, pin: str) -> dict[str, Any]:
             path.parent == root / "models" and _file_sha256(path) == model["model_id"],
             "r11_checkpoint_integrity",
         )
-    completed = all(
-        len(history(root, arm)) == plan["request"]["budget"] for arm in ARMS
-    ) and len(audits) == len(results) and all(
-        a["returncode"] == 0 and not a["reason"] and a["compute_reservation"]["release_confirmed"]
-        for a in audits.values()
+    completed = (
+        all(len(history(root, arm)) == plan["request"]["budget"] for arm in ARMS)
+        and len(audits) == len(results)
+        and all(
+            a["returncode"] == 0
+            and not a["reason"]
+            and a["compute_reservation"]["release_confirmed"]
+            for a in audits.values()
+        )
     )
     detailed = evaluation.describe(
         results, checkpoints, inference, audits, plan["request"]["budget"]
     )
     require(detailed["model_fit_count"] == len(checkpoints), "r11_fit_accounting")
     completed = completed and all(
-        detailed["arms"][arm]["completed_experiments"] == plan["request"]["budget"]
-        for arm in ARMS
+        detailed["arms"][arm]["completed_experiments"] == plan["request"]["budget"] for arm in ARMS
     )
     return dict(
         state="COMPLETE" if completed else "INCOMPLETE",

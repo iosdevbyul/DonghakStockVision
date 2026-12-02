@@ -116,9 +116,7 @@ def describe(
         )
         trials = [_trial(attempt, r) for attempt, r in chosen]
         for _, r in chosen:
-            used_models.extend(
-                model_id for fold in r["folds"] for model_id in fold["models"]
-            )
+            used_models.extend(model_id for fold in r["folds"] for model_id in fold["models"])
         accepted = [
             event
             for event in inferences.values()
@@ -128,13 +126,13 @@ def describe(
             audit for audit in audits.values() if audit["attempt"] in {a for a, _ in chosen}
         ]
         require(
-            len(accepted) >= len(trials)
-            and len(matching_audits) <= len(trials),
+            len(accepted) >= len(trials) and len(matching_audits) <= len(trials),
             "r11_audit_cardinality",
         )
         ranked = sorted(
             (
-                t for t in trials
+                t
+                for t in trials
                 if t["delta"]["balanced_accuracy"] is not None
                 and t["delta"]["pr_auc_ap"] is not None
             ),
@@ -154,9 +152,8 @@ def describe(
             fit_seconds=sum(
                 model["fit_seconds"]
                 for model in checkpoints.values()
-                if model["model_id"] in {
-                    m for _, r in chosen for f in r["folds"] for m in f["models"]
-                }
+                if model["model_id"]
+                in {m for _, r in chosen for f in r["folds"] for m in f["models"]}
             ),
             best=ranked[0] if ranked else None,
             selection_rule="fold_nonregression_then_BA_then_AP_descriptive_only",
@@ -170,5 +167,5 @@ def describe(
         model_fit_count=len(checkpoints),
         total_completed_experiments=sum(a["completed_experiments"] for a in report.values()),
         comparison_scope="historical_reused_development_no_causal_or_future_claim",
-        known_family_retest_note="C=1.0 is a new execution of an existing candidate family, not a new discovery",
+        known_family_retest_note="C=1.0 retests an existing candidate family; not a new discovery",
     )

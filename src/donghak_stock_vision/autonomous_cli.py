@@ -106,7 +106,9 @@ def run_command(args: argparse.Namespace) -> int:
 
         if args.action == "adaptive-research-worker":
             require(args.plan is not None and args.attempt is not None, "r11_worker_reference")
-            worker_entry(args.root, args.plan, args.attempt, consumer=adaptive_research_study.worker)
+            worker_entry(
+                args.root, args.plan, args.attempt, consumer=adaptive_research_study.worker
+            )
             return 0
         if args.action == "adaptive-research-register":
             require(

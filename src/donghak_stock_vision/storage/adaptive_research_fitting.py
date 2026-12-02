@@ -70,9 +70,7 @@ def fit_panel(
         for i, score in zip(indices, predict_candidate(candidate, model, evaluation), strict=True):
             scores[i] = score
         covered += len(indices)
-    rows = r3._scored(
-        base, {"model": scores, "rf": [r["scores"]["rf"] for r in base]}, 0.5
-    )
+    rows = r3._scored(base, {"model": scores, "rf": [r["scores"]["rf"] for r in base]}, 0.5)
     return dict(
         role=role,
         rows=rows,
@@ -83,9 +81,7 @@ def fit_panel(
     )
 
 
-def study(
-    root: Path, plan: dict[str, Any], attempt: str, choice: dict[str, Any]
-) -> dict[str, Any]:
+def study(root: Path, plan: dict[str, Any], attempt: str, choice: dict[str, Any]) -> dict[str, Any]:
     signal_plan, _ = sources.prior(plan["source_request"])
     old, frozen, origin = sources.source(signal_plan["request"])
     h = plan["horizon"]
