@@ -105,7 +105,7 @@ def describe(
     used_models: list[str] = []
     for arm in ("control", "experience"):
         chosen = sorted(
-            ((attempt, r) for attempt, r in results.items() if r["arm"] == arm),
+            ((r["attempt"], r) for r in results.values() if r["arm"] == arm),
             key=lambda x: x[1]["step"],
         )
         require(
