@@ -4,6 +4,7 @@ Arms may select different candidates: this is a research-efficiency comparison,
 not a paired treatment effect or an independent future validation.
 """
 
+from collections import Counter
 from typing import Any
 
 from donghak_stock_vision.backtest.validation import require
@@ -161,8 +162,7 @@ def describe(
             selection_rule="fold_nonregression_then_BA_then_AP_descriptive_only",
         )
     require(
-        len(set(used_models)) == len(used_models)
-        and set(used_models) == {c["model_id"] for c in checkpoints.values()},
+        Counter(used_models) == Counter(c["model_id"] for c in checkpoints.values()),
         "r11_checkpoint_fits_not_one_to_one",
     )
     return dict(
