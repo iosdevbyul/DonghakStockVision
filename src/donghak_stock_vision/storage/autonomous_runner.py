@@ -96,6 +96,7 @@ def launch(
     oof_research: bool = False,
     calibration_research: bool = False,
     regime_research: bool = False,
+    adaptive_research: bool = False,
     timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     timeout = LIMITS["timeout_seconds"] if timeout_seconds is None else timeout_seconds
@@ -110,6 +111,7 @@ def launch(
                 oof_research,
                 calibration_research,
                 regime_research,
+                adaptive_research,
             )
         )
         <= 1
@@ -122,6 +124,7 @@ def launch(
                 or oof_research
                 or calibration_research
                 or regime_research
+                or adaptive_research
             )
             and gate
         )
@@ -151,6 +154,7 @@ def launch(
         or oof_research
         or calibration_research
         or regime_research
+        or adaptive_research
     ):
         for name in (
             "OPENAI_API_KEY",
@@ -181,6 +185,8 @@ def launch(
         if calibration_research
         else "regime-worker"
         if regime_research
+        else "adaptive-research-worker"
+        if adaptive_research
         else "worker",
         "--root",
         str(root),
@@ -200,6 +206,7 @@ def launch(
     began = time.monotonic()
     finished = began
     with client.reserve_compute_lease(workload) as lease:
+        lease_wait_seconds = time.monotonic() - began
         start_remaining = lease.remaining_seconds()
         try:
             timeout = execution_budget(lease, timeout, margin)
@@ -263,6 +270,7 @@ def launch(
             raise RuntimeError("compute_lease_release_unverified")
         audit = dict(
             reservation_request_id=lease.request_id,
+            queue_wait_seconds=lease_wait_seconds,
             workload=lease.workload,
             max_seconds=lease.max_seconds,
             start_remaining_seconds=start_remaining,

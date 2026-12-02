@@ -67,6 +67,10 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "regime-worker",
             "regime-run",
             "regime-report",
+            "adaptive-research-register",
+            "adaptive-research-worker",
+            "adaptive-research-run",
+            "adaptive-research-report",
         ),
     )
     p.add_argument("--selection-policy", choices=("predeclared", "robust"), default="predeclared")
@@ -97,6 +101,36 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
 
 
 def run_command(args: argparse.Namespace) -> int:
+    if args.action.startswith("adaptive-research-"):
+        from donghak_stock_vision.storage import adaptive_research_study
+
+        if args.action == "adaptive-research-worker":
+            require(args.plan is not None and args.attempt is not None, "r11_worker_reference")
+            worker_entry(
+                args.root, args.plan, args.attempt, consumer=adaptive_research_study.worker
+            )
+            return 0
+        if args.action == "adaptive-research-register":
+            require(
+                args.request is not None
+                and args.request_pin_file is not None
+                and args.pins_root is not None,
+                "r11_registration_reference",
+            )
+            request = document(str(args.request))
+            require(digest(request) == read_pin(args.request_pin_file), "r11_request_pin")
+            adaptive_research_study.register(request, args.root, args.pins_root)
+            print(json.dumps({"state": "REGISTERED"}))
+            return 0
+        require(args.plan_pin_file is not None, "r11_plan_pin_required")
+        pin = read_pin(args.plan_pin_file)
+        result = (
+            adaptive_research_study.report(args.root, pin)
+            if args.action == "adaptive-research-report"
+            else adaptive_research_study.run(args.root, pin)
+        )
+        print(json.dumps(result, allow_nan=False))
+        return int(result["state"] != "COMPLETE")
     if args.action.startswith("regime-"):
         from donghak_stock_vision.storage import regime_signal_research
 
