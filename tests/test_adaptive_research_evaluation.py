@@ -1,11 +1,13 @@
 """R11 evaluation accounting without access to private KRX inputs."""
 
+from typing import Any
+
 import pytest
 
 from donghak_stock_vision.storage.adaptive_research_evaluation import describe
 
 
-def rows(prefix: str) -> list[dict[str, object]]:
+def rows(prefix: str) -> list[dict[str, Any]]:
     labels = [0, 1, 0, 1]
     baseline = [0.2, 0.4, 0.6, 0.8]
     improved = [0.1, 0.9, 0.2, 0.8]
@@ -22,10 +24,10 @@ def rows(prefix: str) -> list[dict[str, object]]:
 
 
 def fixtures() -> tuple[
-    dict[str, dict[str, object]],
-    dict[str, dict[str, object]],
-    dict[str, dict[str, object]],
-    dict[str, dict[str, object]],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
 ]:
     results = {}
     checkpoints = {}
@@ -60,7 +62,7 @@ def test_chronological_report_preserves_attempts_and_counts() -> None:
         assert view["best"]["attempt"] == f"{arm}-attempt"
         assert view["best"]["known_family_retest"] is True
         assert view["best"]["candidate"]["correct"] == 4
-        assert view["best"]["paired"]["incorrect_to_correct"] == 1
+        assert view["best"]["paired"]["incorrect_to_correct"] == 2
 
 
 def test_missing_checkpoint_rejected() -> None:
