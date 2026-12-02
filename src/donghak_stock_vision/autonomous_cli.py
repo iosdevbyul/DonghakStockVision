@@ -71,6 +71,10 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "adaptive-research-worker",
             "adaptive-research-run",
             "adaptive-research-report",
+            "price-pattern-register",
+            "price-pattern-worker",
+            "price-pattern-run",
+            "price-pattern-report",
         ),
     )
     p.add_argument("--selection-policy", choices=("predeclared", "robust"), default="predeclared")
@@ -101,6 +105,36 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
 
 
 def run_command(args: argparse.Namespace) -> int:
+    if args.action.startswith("price-pattern-"):
+        from donghak_stock_vision.storage import price_pattern_study
+
+        if args.action == "price-pattern-worker":
+            require(
+                args.plan is not None and args.attempt is not None, "price_pattern_worker_reference"
+            )
+            worker_entry(args.root, args.plan, args.attempt, consumer=price_pattern_study.worker)
+            return 0
+        if args.action == "price-pattern-register":
+            require(
+                args.request is not None
+                and args.request_pin_file is not None
+                and args.pins_root is not None,
+                "price_pattern_registration_reference",
+            )
+            request = document(str(args.request))
+            require(digest(request) == read_pin(args.request_pin_file), "price_pattern_request_pin")
+            price_pattern_study.register(request, args.root, args.pins_root)
+            print(json.dumps({"state": "REGISTERED"}))
+            return 0
+        require(args.plan_pin_file is not None, "price_pattern_plan_pin_required")
+        pin = read_pin(args.plan_pin_file)
+        result = (
+            price_pattern_study.report(args.root, pin, execution_source=args.source_root)
+            if args.action == "price-pattern-report"
+            else price_pattern_study.run(args.root, pin)
+        )
+        print(json.dumps(result, allow_nan=False))
+        return int(result["state"] != "COMPLETE")
     if args.action.startswith("adaptive-research-"):
         from donghak_stock_vision.storage import adaptive_research_study
 
