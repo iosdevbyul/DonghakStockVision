@@ -75,6 +75,10 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "price-pattern-worker",
             "price-pattern-run",
             "price-pattern-report",
+            "forecast-reliability-register",
+            "forecast-reliability-worker",
+            "forecast-reliability-run",
+            "forecast-reliability-report",
         ),
     )
     p.add_argument("--selection-policy", choices=("predeclared", "robust"), default="predeclared")
@@ -105,6 +109,36 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
 
 
 def run_command(args: argparse.Namespace) -> int:
+    if args.action.startswith("forecast-reliability-"):
+        from donghak_stock_vision.storage import forecast_reliability_study
+
+        if args.action == "forecast-reliability-worker":
+            require(args.plan is not None and args.attempt is not None, "forecast_worker_reference")
+            worker_entry(
+                args.root, args.plan, args.attempt, consumer=forecast_reliability_study.worker
+            )
+            return 0
+        if args.action == "forecast-reliability-register":
+            require(
+                args.request is not None
+                and args.request_pin_file is not None
+                and args.pins_root is not None,
+                "forecast_registration_reference",
+            )
+            request = document(str(args.request))
+            require(digest(request) == read_pin(args.request_pin_file), "forecast_request_pin")
+            forecast_reliability_study.register(request, args.root, args.pins_root)
+            print(json.dumps({"state": "REGISTERED"}))
+            return 0
+        require(args.plan_pin_file is not None, "forecast_plan_pin_required")
+        pin = read_pin(args.plan_pin_file)
+        result = (
+            forecast_reliability_study.report(args.root, pin, archive=args.source_root)
+            if args.action == "forecast-reliability-report"
+            else forecast_reliability_study.run(args.root, pin)
+        )
+        print(json.dumps(result, allow_nan=False))
+        return int(result["state"] != "COMPLETE")
     if args.action.startswith("price-pattern-"):
         from donghak_stock_vision.storage import price_pattern_study
 

@@ -8,8 +8,10 @@ from typing import Any
 
 import numpy as np
 
+from donghak_stock_vision.backtest.validation import require
 from donghak_stock_vision.data.learning import Sample
 from donghak_stock_vision.models.experiment import Candidate
+from donghak_stock_vision.models.stock_generalization import regime
 
 K = 12
 MIN_NEIGHBORS = 3
@@ -73,8 +75,16 @@ def search(
     at: datetime,
     *,
     cross_ticker: bool = False,
+    match_trend: bool = False,
+    detailed: bool = False,
+    include_neutral: bool = False,
+    max_neighbors: int = K,
 ) -> list[dict[str, Any] | None]:
     """Use only a fold's training library. Temporal eligibility precedes ranking."""
+    require(
+        type(max_neighbors) is int and MIN_NEIGHBORS <= max_neighbors <= 20,
+        "price_pattern_neighbor_limit",
+    )
     eligible = [
         x
         for x in training
@@ -82,7 +92,7 @@ def search(
         and x.sample.label_available_at <= at
         and x.sample.label_start is not None
         and x.sample.label_end is not None
-        and x.sample.label in (0, 1)
+        and (x.sample.label in (0, 1) or include_neutral and x.sample.label_status == "neutral")
         and x.outcome is not None
     ]
     if not eligible:
@@ -95,6 +105,7 @@ def search(
     )
     ends = np.asarray([x.sample.label_end.toordinal() for x in eligible if x.sample.label_end])
     tickers = np.asarray([x.sample.ticker for x in eligible])
+    trends = np.asarray([regime(x.sample)[0] for x in eligible]) if match_trend else None
     output: list[dict[str, Any] | None] = []
     for query in queries:
         if query is None:
@@ -109,6 +120,8 @@ def search(
             past &= (tickers != q.ticker) | (
                 ends < date.fromisoformat(query.feature_start).toordinal()
             )
+        if trends is not None:
+            past &= trends == regime(q)[0]
         indices = np.flatnonzero(past)
         if len(indices) < MIN_NEIGHBORS:
             output.append(None)
@@ -120,27 +133,29 @@ def search(
             if any(starts[j] <= ends[k] and starts[k] <= ends[j] for k, _ in selections):
                 continue
             selections.append((j, float(distances[position])))
-            if len(selections) == K:
+            if len(selections) == max_neighbors:
                 break
         if len(selections) < MIN_NEIGHBORS:
             output.append(None)
             continue
         returns = [x for j, _ in selections if (x := eligible[j].outcome) is not None]
-        labels = [eligible[j].sample.label == 1 for j, _ in selections]
+        labels = [eligible[j].sample.label for j, _ in selections]
+        up, down = labels.count(1), labels.count(0)
         p10, median, p90 = (float(v) for v in np.quantile(returns, [0.1, 0.5, 0.9]))
         output.append(
             dict(
                 n=len(selections),
                 pool=len(indices),
-                up=sum(labels),
-                down=len(labels) - sum(labels),
-                probability=(sum(labels) + 1) / (len(labels) + 2),
+                up=up,
+                down=down,
+                probability=(up + 1) / (up + down + 2),
                 mean=float(np.mean(returns)),
                 median=median,
                 p10=p10,
                 p90=p90,
                 distance=sum(v for _, v in selections) / len(selections),
                 ids=[eligible[j].sample_id for j, _ in selections],
+                **({"distances": [d for _, d in selections]} if detailed else {}),
             )
         )
     return output

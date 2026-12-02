@@ -98,6 +98,7 @@ def launch(
     regime_research: bool = False,
     adaptive_research: bool = False,
     price_pattern_research: bool = False,
+    forecast_reliability: bool = False,
     timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
     timeout = LIMITS["timeout_seconds"] if timeout_seconds is None else timeout_seconds
@@ -114,6 +115,7 @@ def launch(
                 regime_research,
                 adaptive_research,
                 price_pattern_research,
+                forecast_reliability,
             )
         )
         <= 1
@@ -128,6 +130,7 @@ def launch(
                 or regime_research
                 or adaptive_research
                 or price_pattern_research
+                or forecast_reliability
             )
             and gate
         )
@@ -159,6 +162,7 @@ def launch(
         or regime_research
         or adaptive_research
         or price_pattern_research
+        or forecast_reliability
     ):
         for name in (
             "OPENAI_API_KEY",
@@ -193,6 +197,8 @@ def launch(
         if adaptive_research
         else "price-pattern-worker"
         if price_pattern_research
+        else "forecast-reliability-worker"
+        if forecast_reliability
         else "worker",
         "--root",
         str(root),
