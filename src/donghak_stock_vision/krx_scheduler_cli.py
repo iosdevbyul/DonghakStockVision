@@ -1,7 +1,7 @@
 """Explicit local scheduler operations; installation and enablement default to preview."""
 
 import argparse
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ def add_commands(sub: Any) -> None:
             "diagnose",
             "backlog",
             "run-due",
+            "forecast-latest",
             "register-completion",
             "availability",
         ),
@@ -33,6 +34,11 @@ def add_commands(sub: Any) -> None:
     cmd.add_argument("--config", type=Path, required=True)
     cmd.add_argument("--config-pin", required=True)
     cmd.add_argument("--max-runs", type=int, default=7)
+    cmd.add_argument(
+        "--through",
+        type=date.fromisoformat,
+        help="limit an explicit recovery batch to this source date",
+    )
     cmd.add_argument("--max-batch-seconds", type=int, default=240)
     cmd.add_argument("--source-plan", type=Path)
     cmd.add_argument("--source-plan-pin")
@@ -99,6 +105,27 @@ def run(args: argparse.Namespace) -> int:
         or research_requested
     ):
         raise ValueError("shadow_requires_complete_exclusive_post_collection_options")
+    through = getattr(args, "through", None)
+    if through is not None and (args.action != "run-due" or not args.execute or args.scheduled):
+        raise ValueError("through_requires_explicit_unscheduled_recovery")
+    if args.action == "forecast-latest":
+        from donghak_stock_vision.storage.shadow_handoff import rolling_forecast
+
+        if any(
+            (
+                args.apply,
+                args.execute,
+                args.scheduled,
+                args.allow_network,
+                args.confirm_operator_authorization,
+            )
+        ):
+            raise ValueError("forecast_latest_is_local_research_only")
+        result = FrozenJSON.freeze(
+            rolling_forecast(config, config.document.to_dict()["r12_forecast"])
+        )
+        print(result.payload_json)
+        return 0 if result.to_dict()["status"] == "completed" else 1
     if args.action in ("backlog", "run-due"):
         from donghak_stock_vision.storage.krx_backlog import run_due
 
@@ -113,6 +140,7 @@ def run(args: argparse.Namespace) -> int:
             max_runs=args.max_runs,
             max_seconds=args.max_batch_seconds,
             clock=lambda: datetime.now(UTC),
+            through=through,
         )
     elif args.action == "availability":
         from donghak_stock_vision.backtest.validation import require
@@ -326,6 +354,15 @@ def run(args: argparse.Namespace) -> int:
             operator_confirmed=args.confirm_operator_authorization,
         )
     collection_failed = result.to_dict().get("outcome") == "failed"
+    r12 = config.document.to_dict().get("r12_forecast")
+    if args.action == "run-due" and args.execute and args.scheduled and r12 is not None:
+        from donghak_stock_vision.storage.shadow_handoff import rolling_forecast
+
+        if shadow_requested or research_requested:
+            raise ValueError("rolling_r12_requires_exclusive_post_collection")
+        result = FrozenJSON.freeze(
+            dict(collection=result.to_dict(), research=rolling_forecast(config, r12))
+        )
     if shadow_requested:
         from donghak_stock_vision.storage.shadow_handoff import (
             after_collection as shadow_after_collection,

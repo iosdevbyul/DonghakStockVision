@@ -59,6 +59,7 @@ class FullMarketScope:
     valid_from: datetime
     valid_until: datetime
     permitted_days: tuple[date, ...]
+    calendar_backed: bool = False
 
     def __post_init__(self) -> None:
         require(
@@ -70,13 +71,15 @@ class FullMarketScope:
             and self.valid_until - self.valid_from <= timedelta(days=366),
             "recurring_collection_window_invalid",
         )
+        require(type(self.calendar_backed) is bool, "invalid_full_market_scope_mode")
         require(
             type(self.permitted_days) is tuple
             and 0 < len(self.permitted_days) <= 366
             and all(
                 type(d) is date
                 and d.weekday() < 5
-                and self.valid_from.astimezone(SEOUL).date() - timedelta(days=7)
+                and self.valid_from.astimezone(SEOUL).date()
+                - timedelta(days=366 if self.calendar_backed else 7)
                 <= d
                 < self.valid_until.astimezone(SEOUL).date()
                 for d in self.permitted_days
@@ -88,7 +91,9 @@ class FullMarketScope:
     def to_dict(self) -> dict[str, Any]:
         self.__post_init__()
         return dict(
-            version="kospi_full_market_scope_v1",
+            version="kospi_full_market_scope_v2"
+            if self.calendar_backed
+            else "kospi_full_market_scope_v1",
             service_id="stk_bydd_trd",
             method="GET",
             endpoint="https://data-dbg.krx.co.kr/svc/apis/sto/stk_bydd_trd",
@@ -113,6 +118,7 @@ class FullMarketScope:
             utc(d["valid_from"]),
             utc(d["valid_until"]),
             tuple(date.fromisoformat(x) for x in d["permitted_days"]),
+            d["version"] == "kospi_full_market_scope_v2",
         )
         require(owner.to_dict() == d, "full_market_scope_contract")
         return owner

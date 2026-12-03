@@ -14,7 +14,8 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as wall_time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -527,7 +528,16 @@ def run_capture(
                 "AND capture_id<>? LIMIT 1",
                 (plan.day.isoformat(), capture_id),
             ).fetchone()
-            require(other is None, "duplicate_collection_date")
+            require(
+                other is None
+                or (
+                    attempt == PUBLICATION_RECHECK
+                    and _publication_recheck(connection, plan, clock())
+                ),
+                "duplicate_collection_date",
+            )
+            if attempt == PUBLICATION_RECHECK:
+                require(other is not None, "publication_recheck_requires_original_receipt")
             if (
                 connection.execute(
                     "SELECT 1 FROM forward_intents WHERE capture_id=?", (capture_id,)
@@ -908,11 +918,70 @@ def verify_operator_capture_authorization(
     )
 
 
+PUBLICATION_RECHECK = "scheduler-publication-recheck"
+
+
+def _empty_market_response(
+    connection: sqlite3.Connection, plan: ForwardCapturePlan, response: dict[str, Any]
+) -> bool:
+    metadata = response["metadata"]
+    if not (metadata["complete"] and metadata["http_status"] == 200 and metadata["error"] is None):
+        return False
+    wire = connection.execute(
+        "SELECT body FROM raw_pages WHERE id=?", (response["raw_id"],)
+    ).fetchone()
+    try:
+        page = _response_page(plan, wire[0], metadata)
+        return FrozenJSON(page.body.decode("utf-8")).to_dict() == {"OutBlock_1": []}
+    except (ProviderError, ValueError):
+        return False
+
+
+def empty_market_capture(root: Path, plan: ForwardCapturePlan, owner: FrozenJSON) -> bool:
+    responses = owner.to_dict()["responses"]
+    with closing(_connection(root)) as connection:
+        return len(responses) == 1 and _empty_market_response(connection, plan, responses[0])
+
+
+def _publication_recheck(
+    connection: sqlite3.Connection, plan: ForwardCapturePlan, at: datetime
+) -> bool:
+    if plan.full_market_scope is None or not plan.full_market_scope.calendar_backed:
+        return False
+    local = utc(at).astimezone(SEOUL)
+    days = (local.date() - plan.day).days
+    if not 1 <= days <= 4 or local.time() < wall_time(8):
+        return False
+    rows = connection.execute(
+        "SELECT i.capture_id,i.plan,m.pin FROM forward_intents i "
+        "LEFT JOIN forward_manifests m USING(capture_id) "
+        "WHERE json_extract(i.plan,'$.day')=? LIMIT 2",
+        (plan.day.isoformat(),),
+    ).fetchall()
+    if len(rows) != 1 or rows[0][2] is None:
+        return False
+    capture_id, document, pin = rows[0]
+    original = ForwardCapturePlan.from_dict(FrozenJSON(document).to_dict())
+    if original.full_market_scope is None or not original.full_market_scope.calendar_backed:
+        return False
+    receipt = _project(connection, original, capture_id)
+    require(receipt.identifier == sha(pin), "publication_recheck_original_pin_mismatch")
+    responses = receipt.to_dict()["responses"]
+    if len(responses) != 1 or not _empty_market_response(connection, original, responses[0]):
+        return False
+    completed = utc(responses[0]["metadata"]["response_completed_at"]).astimezone(SEOUL)
+    return plan.day <= completed.date() <= local.date() and local >= completed + timedelta(
+        minutes=10
+    )
+
+
 def _recurring_state(root: Path, plan: ForwardCapturePlan, at: datetime) -> dict[str, Any]:
     """Read-only preview; absence is zero use, never an implicit archive initialization."""
 
     require(not root.is_symlink(), "capture_symlink_forbidden")
-    state: dict[str, Any] = dict(paused=False, duplicate=False, locally_used_requests=0)
+    state: dict[str, Any] = dict(
+        paused=False, duplicate=False, locally_used_requests=0, publication_recheck=False
+    )
     if not (root / DB).exists():
         return state
     with closing(_connection(root)) as connection:
@@ -955,6 +1024,8 @@ def _recurring_state(root: Path, plan: ForwardCapturePlan, at: datetime) -> dict
                 ).fetchone()
                 is not None
             )
+        if state["duplicate"] and _publication_recheck(connection, plan, at):
+            state["publication_recheck"] = True
         require(
             not versions or exists("request_budget"), "recurring_request_budget_history_missing"
         )
@@ -1078,7 +1149,11 @@ def recurring_preview(
         state = _recurring_state(capture_root, plan, at)
         for flag, reason in (
             (state["paused"], "recurring_collection_paused"),
-            (state["duplicate"], "duplicate_collection_date"),
+            (
+                state["duplicate"]
+                and not (attempt == PUBLICATION_RECHECK and state["publication_recheck"]),
+                "duplicate_collection_date",
+            ),
             (state["locally_used_requests"] >= plan.daily_limit, "local_daily_budget_exhausted"),
         ):
             if flag:

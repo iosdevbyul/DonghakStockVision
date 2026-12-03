@@ -16,7 +16,11 @@ from typing import Any
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import require, utc
 from donghak_stock_vision.storage import krx_launchd
-from donghak_stock_vision.storage.forward_capture import recurring_preview
+from donghak_stock_vision.storage.forward_capture import (
+    PUBLICATION_RECHECK,
+    _recurring_state,
+    recurring_preview,
+)
 from donghak_stock_vision.storage.krx_recurring import verify_recurring_authorization
 from donghak_stock_vision.storage.krx_scheduler import (
     ATTEMPT,
@@ -75,9 +79,16 @@ def preflight(config: SchedulerConfig, at: datetime, config_path: Path) -> Froze
             "Review service validity, original bytes, scope, policy window and independent pin.",
             lambda: verify_recurring_authorization(plan, ATTEMPT, config.reference, None, at),
         )
+        state = None
+        if plan.full_market_scope and plan.full_market_scope.calendar_backed:
+            state = check(
+                "publication_recheck",
+                "Verify the original capture ledger before any availability recheck.",
+                lambda: _recurring_state(config.path("capture_root"), plan, at),
+            )
         preview = recurring_preview(
             plan,
-            ATTEMPT,
+            PUBLICATION_RECHECK if state and state["publication_recheck"] else ATTEMPT,
             config.reference,
             None,
             at,
