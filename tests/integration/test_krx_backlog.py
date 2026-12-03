@@ -673,15 +673,15 @@ def test_calendar_policy_recovers_older_sessions_and_collects_after_openapi_wind
         FrozenJSON.freeze(setup.document.to_dict() | dict(policy_pin=policy_owner.identifier))
     )
     enable(cfg)
-    day = date(2025, 7, 16)
+    trade_day = date(2025, 7, 16)
     close = datetime.combine(date(2025, 7, 17), time(8, 5), SEOUL).astimezone(UTC)
-    assert not collection_eligible(policy, day, close - timedelta(minutes=6))
-    assert collection_eligible(policy, day, close)
+    assert not collection_eligible(policy, trade_day, close - timedelta(minutes=6))
+    assert collection_eligible(policy, trade_day, close)
     assert date(2025, 7, 15).isoformat() not in backlog(cfg, close).to_dict()["due_dates"]
     calls: list[str] = []
     clock = Clock(close)
     with transport(calls) as client:
-        for through in (date(2025, 7, 3), day):
+        for through in (date(2025, 7, 3), trade_day):
             result = run_due(
                 cfg,
                 execute=True,
