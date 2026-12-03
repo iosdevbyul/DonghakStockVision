@@ -22,6 +22,7 @@ from tests.integration.test_shadow_prediction import (
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.official_evidence import KIND_URL, normalize_month
+from donghak_stock_vision.data.direction_shadow import R12, R12_REQUEST, entry_deadline
 from donghak_stock_vision.data.learning import digest
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.models.direction_evaluation import summarize
@@ -696,7 +697,7 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
     )
     registration = owner.register(
         dict(
-            version=owner.R12_REQUEST,
+            version=R12_REQUEST,
             models=[previous["models"][h]["reference"] for h in ("1", "5")],
             tickers=previous["tickers"],
             source_kind="offline_fixture",
@@ -709,7 +710,7 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
         registration=str(tmp_path / "r12.json"), registration_pin_file=str(tmp_path / "r12.pin")
     )
     journal, intents, pins = paths(tmp_path / "output")
-    deadline = owner.entry_deadline(h1_entry)
+    deadline = entry_deadline(h1_entry)
     with pytest.raises(ValueError, match="entry_cutoff_passed"):
         owner.record(d, journal, GENESIS, intents, pins, at=deadline)
     with pytest.raises(ValueError, match="replay_forbidden"):
@@ -839,8 +840,9 @@ def test_r12_paired_metrics_and_neutral_experience() -> None:
 def test_r12_experience_collection_rejects_duplicate_forecasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    registration = FrozenJSON.freeze(dict(version=owner.R12))
-    streams = dict(version="direction_shadow_collection_v1", streams=[])
+    registration = FrozenJSON.freeze(dict(version=R12))
+    stream_items: list[dict[str, str]] = []
+    streams = dict(version="direction_shadow_collection_v1", streams=stream_items)
     for key in ("older", "newer"):
         request = tmp_path / f"{key}.json"
         pin = tmp_path / f"{key}.pin"
@@ -849,7 +851,7 @@ def test_r12_experience_collection_rejects_duplicate_forecasts(
         write_new(request, body.payload_json)
         write_new(pin, body.identifier)
         write_new(head, digest(key))
-        streams["streams"].append(
+        stream_items.append(
             dict(
                 kind="direction_v3",
                 request=str(request),
