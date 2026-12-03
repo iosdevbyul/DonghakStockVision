@@ -1,7 +1,7 @@
 """Versioned future direction envelopes, never legacy reversal-event evidence."""
 
 import math
-from datetime import date
+from datetime import date, datetime, time
 from typing import Any
 
 from donghak_stock_vision.backtest.data import FrozenJSON
@@ -10,6 +10,8 @@ from donghak_stock_vision.data.learning import digest, timestamp
 from donghak_stock_vision.data.schema import SEOUL, validate_ticker
 
 VERSION = "direction_shadow_event_v3"
+R12 = "direction_shadow_registration_v5"
+R12_REQUEST = "direction_shadow_registration_request_v5"
 
 
 def contract(h: int) -> dict[str, Any]:
@@ -37,6 +39,22 @@ def contract(h: int) -> dict[str, Any]:
 
 def identifier(kind: str, value: Any) -> str:
     return digest(dict(version=VERSION, kind=kind, value=value))
+
+
+def entry_deadline(day: str) -> datetime:
+    """End research intake before the entry trading session."""
+    return datetime.combine(date.fromisoformat(day), time(8, 30), SEOUL)
+
+
+def forecast_slot(
+    registration: str, ticker: str, horizon: int, day: str, model: str, *, prospective: bool = False
+) -> str:
+    key = dict(ticker=ticker, horizon=horizon, input=day, model=model)
+    return (
+        identifier("r12_slot", key)
+        if prospective
+        else identifier("slot", key | dict(registration=registration))
+    )
 
 
 def validate_event(owner: FrozenJSON) -> dict[str, Any]:
@@ -74,7 +92,8 @@ def validate_event(owner: FrozenJSON) -> dict[str, Any]:
             "input_trading_date context_window calendar_pin base_session "
             "outcome_sessions outcome_not_before generated_at model features "
             "feature_hash feature_version input_source input_source_pin source_kind "
-            "mode score predicted_class threshold actual_outcome baseline_score",
+            "mode score predicted_class threshold actual_outcome baseline_score"
+            + (" forecast_version" if "forecast_version" in p else ""),
         )
         validate_ticker(p["ticker"])
         require(p["contract"] == contract(p["horizon"]), "direction_contract_binding")
@@ -82,17 +101,25 @@ def validate_event(owner: FrozenJSON) -> dict[str, Any]:
             p["prediction_id"] == d["event_id"] == identifier("prediction", p["slot_id"]),
             "direction_prediction_identity",
         )
+        prospective = "forecast_version" in p
+        require(
+            not prospective
+            or (
+                p["forecast_version"] == R12
+                and p["mode"] == "research_forward_candidate"
+                and p["horizon"] in (1, 5)
+            ),
+            "direction_r12_forecast_contract",
+        )
         require(
             p["slot_id"]
-            == identifier(
-                "slot",
-                dict(
-                    registration=p["registration_id"],
-                    ticker=p["ticker"],
-                    horizon=p["horizon"],
-                    input=p["input_trading_date"],
-                    model=p["model"]["experiment_id"],
-                ),
+            == forecast_slot(
+                p["registration_id"],
+                p["ticker"],
+                p["horizon"],
+                p["input_trading_date"],
+                p["model"]["sha256"] if prospective else p["model"]["experiment_id"],
+                prospective=prospective,
             ),
             "direction_slot_identity",
         )
@@ -144,7 +171,9 @@ def validate_event(owner: FrozenJSON) -> dict[str, Any]:
         )
         if p["mode"] == "research_forward_candidate":
             require(
-                date.fromisoformat(sessions[0]) > at.astimezone(SEOUL).date(),
+                at < entry_deadline(p["base_session"])
+                if prospective
+                else date.fromisoformat(sessions[0]) > at.astimezone(SEOUL).date(),
                 "direction_deadline_passed",
             )
     else:

@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import Callable
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -54,11 +55,67 @@ class RetainedEvidence(Strict):
     momentumScore: Annotated[float, Field(ge=0, le=1)]
     outcomeReason: (
         Literal[
-            "incomplete_sources_or_time_guard", "neutral_cost_band", "verified_original_outcome"
+            "incomplete_sources_or_time_guard",
+            "neutral_cost_band",
+            "verified_original_outcome",
+            "nontrading_outcome_session",
         ]
         | None
     )
     independentlyQualified: Literal[False]
+
+
+ForecastStatus = Literal["PENDING", "MATURED", "EVALUATED", "DATA_UNAVAILABLE", "INELIGIBLE"]
+Probability = Annotated[float, Field(ge=0, le=1)]
+
+
+class ForecastBaselines(Strict):
+    training_prior: Probability
+    momentum: Probability
+    mean_reversion: Probability
+
+
+class R12Evidence(Strict):
+    regimes: Annotated[
+        list[
+            Literal[
+                "up_trend",
+                "down_trend",
+                "sideways",
+                "high_volatility",
+                "low_volatility",
+                "normal_volatility",
+                "volume_surge",
+                "normal_volume",
+            ]
+        ],
+        Field(min_length=3, max_length=3),
+    ]
+    forecastHash: Id
+    featureDigest: Id
+    inputSourcePin: Id
+    trainingSourcePin: Id
+    dataAvailableAt: str
+    latestObservedClose: Annotated[int, Field(gt=0)]
+    entryReferenceDate: str
+    entryCutoff: str
+    targetDate: str
+    status: ForecastStatus
+    actualReceiptPin: Id | None
+    evaluatedAt: str | None
+    evaluationId: Id | None
+    probabilitySemantics: Literal["uncalibrated_up_score_conditioned_on_non_neutral_outcome"]
+    downProbability: Probability
+    neutralProbability: None
+    expectedReturn: None
+    expectedPrice: None
+    returnInterval: None
+    returnPredictionError: None
+    absoluteError: None
+    neutralOutcome: bool | None
+    baselineVersion: Literal["r12_baselines_v1"]
+    squaredProbabilityError: Probability | None
+    baselineScores: ForecastBaselines
 
 
 class Prediction(Strict):
@@ -89,11 +146,10 @@ class Prediction(Strict):
     mode: Mode
     sourceQuality: Quality
     r5Evidence: RetainedEvidence | None = None
+    r12Evidence: R12Evidence | None = None
 
     @model_validator(mode="after")
     def binding(self) -> "Prediction":
-        from datetime import date, datetime
-
         if (
             len(self.outcomeSessions) != self.horizon
             or self.outcomeSessions != sorted(set(self.outcomeSessions))
@@ -118,6 +174,8 @@ class Prediction(Strict):
             raise ValueError("direction_contract_projection")
         if "r5Evidence" in self.model_fields_set:
             self._bind_retained()
+        if "r12Evidence" in self.model_fields_set:
+            self._bind_r12()
         date.fromisoformat(self.inputTradingDate)
         for d in self.outcomeSessions:
             date.fromisoformat(d)
@@ -126,8 +184,6 @@ class Prediction(Strict):
         return self
 
     def _bind_retained(self) -> None:
-        from datetime import date
-
         from donghak_stock_vision.models.research_v2 import direction_label
 
         extra = self.r5Evidence
@@ -146,6 +202,16 @@ class Prediction(Strict):
             ) or extra.outcomeReason not in (None, "incomplete_sources_or_time_guard"):
                 raise ValueError("direction_r5_pending_binding")
             return
+        if (
+            extra.outcomeReason == "nontrading_outcome_session"
+            and self.r12Evidence is not None
+            and self.state == "unavailable"
+            and all(
+                v is None
+                for v in (extra.baseClose, extra.targetClose, extra.actualReturn, extra.correct)
+            )
+        ):
+            return
         base, target = extra.baseClose, extra.targetClose
         if base is None or target is None or extra.actualReturn != (target - base) / base:
             raise ValueError("direction_r5_price_binding")
@@ -157,6 +223,46 @@ class Prediction(Strict):
             != ("neutral_cost_band" if label is None else "verified_original_outcome")
         ):
             raise ValueError("direction_r5_result_binding")
+
+    def _bind_r12(self) -> None:
+        from donghak_stock_vision.data.direction_shadow import entry_deadline
+        from donghak_stock_vision.data.learning import timestamp
+        from donghak_stock_vision.models.direction_evaluation import r12_evaluation_policy_id
+
+        r, actual = self.r12Evidence, self.r5Evidence
+        if r is None or actual is None or self.horizon not in (1, 5):
+            raise ValueError("direction_r12_projection")
+        if (
+            self.mode != "research_forward_candidate"
+            or self.evaluationPolicyId != r12_evaluation_policy_id(self.horizon)
+            or r.entryReferenceDate != actual.baseTradingDate
+            or r.entryCutoff != entry_deadline(r.entryReferenceDate).isoformat()
+            or r.targetDate != actual.outcomeTradingDate
+            or not timestamp(r.dataAvailableAt)
+            <= timestamp(self.createdAt)
+            < timestamp(r.entryCutoff)
+            or r.downProbability != 1 - self.score
+            or r.baselineScores.training_prior != self.baselineScore
+            or r.baselineScores.momentum != actual.momentumScore
+            or r.baselineScores.mean_reversion != 1 - actual.momentumScore
+            or r.squaredProbabilityError
+            != ((self.score - self.actualLabel) ** 2 if self.actualLabel is not None else None)
+            or (
+                (r.status == "EVALUATED")
+                != (self.state == "evaluated" or actual.outcomeReason == "neutral_cost_band")
+            )
+            or (self.state == "unavailable" and r.status not in ("EVALUATED", "INELIGIBLE"))
+            or r.neutralOutcome
+            != (actual.outcomeReason == "neutral_cost_band" if r.status == "EVALUATED" else None)
+        ):
+            raise ValueError("direction_r12_forecast_binding")
+        terminal = self.state != "pending"
+        if any(
+            (v is not None) != terminal for v in (r.actualReceiptPin, r.evaluatedAt, r.evaluationId)
+        ) or (
+            r.evaluatedAt is not None and not timestamp(self.createdAt) < timestamp(r.evaluatedAt)
+        ):
+            raise ValueError("direction_r12_evaluation_binding")
 
 
 class Relative(Strict):
@@ -227,11 +333,22 @@ class Comparison(Strict):
     performanceApproved: Literal[False]
 
 
+class R12SourceStatus(Strict):
+    checkedAt: str
+    sourceTradeDate: str | None
+    lastReceiptAt: str | None
+    sourceArchivePin: Id
+    readiness: Literal["READY", "BLOCKED"]
+    blockers: list[str]
+    eligibleTickers: list[Annotated[str, Field(pattern=r"^\d{6}$")]]
+
+
 class Publication(Strict):
     version: Literal["prospective_direction_publication_v1"]
     models: list[Model]
     predictions: list[Prediction]
     comparisons: list[Comparison]
+    r12Source: R12SourceStatus | None = None
     pitQualified: Literal[False]
     performanceApproved: Literal[False]
     executionAuthorized: Literal[False]
@@ -281,6 +398,8 @@ class DirectionPublication:
                 [p.model_dump(exclude_unset=True) for p in value.predictions],
                 [{k: m.model_dump()[k] for k in keys} for m in value.models],
             )
+            if value.r12Source:
+                rebuilt["r12Source"] = value.r12Source.model_dump()
             if rebuilt != value.model_dump(exclude_unset=True):
                 raise ValueError("direction_publication_reconstruction")
             return value
@@ -374,5 +493,150 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
         limit: Annotated[int, Query(ge=1, le=100)] = 25,
     ) -> dict[str, Any]:
         return page([m.model_dump() for m in read().comparisons], offset, limit)
+
+    def r12_rows() -> list[dict[str, Any]]:
+        return [
+            p.model_dump(exclude_unset=True)
+            | dict(
+                upProbability=p.score,
+                modelVersion=p.modelSha256,
+                predictedDirection="up" if p.predictedClass else "down",
+            )
+            for p in reversed(read().predictions)
+            if p.r12Evidence is not None and p.sourceQuality == "local_provider_capture"
+        ]
+
+    @routes.get("/r12", dependencies=[Depends(guard)])
+    def forecasts(
+        modelId: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
+        ticker: Annotated[str | None, Query(pattern=r"^\d{6}$")] = None,
+        horizon: Annotated[int | None, Query(ge=1, le=5)] = None,
+        status: ForecastStatus | None = None,
+        referenceFrom: date | None = None,
+        referenceThrough: date | None = None,
+        latest: bool = False,
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        if horizon is not None and horizon not in (1, 5):
+            raise HTTPException(422, detail={"code": "direction_horizon_unsupported"})
+        if referenceFrom and referenceThrough and referenceFrom > referenceThrough:
+            raise HTTPException(422, detail={"code": "direction_reference_range"})
+        selected: dict[str | tuple[str, str, int], dict[str, Any]] = {}
+        for p in r12_rows():
+            if (
+                (modelId is not None and p["modelId"] != modelId)
+                or (ticker is not None and p["ticker"] != ticker)
+                or (horizon is not None and p["horizon"] != horizon)
+                or (status is not None and p["r12Evidence"]["status"] != status)
+                or (referenceFrom is not None and p["inputTradingDate"] < referenceFrom.isoformat())
+                or (
+                    referenceThrough is not None
+                    and p["inputTradingDate"] > referenceThrough.isoformat()
+                )
+            ):
+                continue
+            key = (p["ticker"], p["modelId"], p["horizon"]) if latest else p["predictionId"]
+            selected.setdefault(key, p)
+        return page(list(selected.values()), offset, limit)
+
+    @routes.get("/r12/performance", dependencies=[Depends(guard)])
+    def forecast_performance(
+        modelId: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
+        ticker: Annotated[str | None, Query(pattern=r"^\d{6}$")] = None,
+        horizon: Annotated[int | None, Query(ge=1, le=5)] = None,
+        groupBy: Literal[
+            "ticker", "referenceDate", "targetDate", "confidence", "trend", "volatility"
+        ]
+        | None = None,
+        referenceFrom: date | None = None,
+        referenceThrough: date | None = None,
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        from donghak_stock_vision.models.direction_forecast import performance
+
+        if horizon is not None and horizon not in (1, 5):
+            raise HTTPException(422, detail={"code": "direction_horizon_unsupported"})
+        if referenceFrom and referenceThrough and referenceFrom > referenceThrough:
+            raise HTTPException(422, detail={"code": "direction_reference_range"})
+        groups: dict[tuple[str, int, str | None], list[dict[str, Any]]] = {}
+        for row in r12_rows():
+            if (
+                (modelId is not None and row["modelId"] != modelId)
+                or (ticker is not None and row["ticker"] != ticker)
+                or (horizon is not None and row["horizon"] != horizon)
+                or (referenceFrom and row["inputTradingDate"] < referenceFrom.isoformat())
+                or (referenceThrough and row["inputTradingDate"] > referenceThrough.isoformat())
+            ):
+                continue
+            dimensions = dict(
+                ticker=row["ticker"],
+                referenceDate=row["inputTradingDate"],
+                targetDate=row["r12Evidence"]["targetDate"],
+                trend=row["r12Evidence"]["regimes"][0],
+                volatility=row["r12Evidence"]["regimes"][1],
+                confidence="at_least_0_75"
+                if max(row["score"], 1 - row["score"]) >= 0.75
+                else "below_0_75",
+            )
+            key = row["modelId"], row["horizon"], dimensions.get(groupBy) if groupBy else None
+            groups.setdefault(key, []).append(row)
+        result = [
+            dict(modelId=m, horizon=h, group=g) | performance(rows)
+            for (m, h, g), rows in groups.items()
+        ]
+        return page(result, offset, limit) | dict(
+            population=performance([]) if not result else None
+        )
+
+    @routes.get("/r12/experiences", dependencies=[Depends(guard)])
+    def forecast_experiences(
+        correct: bool | None = None,
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        from donghak_stock_vision.models.direction_forecast import outcome_experience
+
+        rows = [experience for p in r12_rows() if (experience := outcome_experience(p)) is not None]
+        return page([r for r in rows if correct is None or r["correct"] is correct], offset, limit)
+
+    @routes.get("/r12/status", dependencies=[Depends(guard)])
+    def forecast_status() -> dict[str, Any]:
+        rows = r12_rows()
+        states = [r["r12Evidence"]["status"] for r in rows]
+        return dict(
+            state="AVAILABLE" if rows else "NO_FORECASTS",
+            latestVerifiedForecastTradeDate=max(
+                (r["inputTradingDate"] for r in rows), default=None
+            ),
+            latestForecastAt=max((r["createdAt"] for r in rows), default=None),
+            latestEvaluationAt=max(
+                (r["r12Evidence"]["evaluatedAt"] for r in rows if r["r12Evidence"]["evaluatedAt"]),
+                default=None,
+            ),
+            counts=dict(
+                total=len(rows),
+                **{
+                    state: states.count(state)
+                    for state in (
+                        "PENDING",
+                        "MATURED",
+                        "EVALUATED",
+                        "DATA_UNAVAILABLE",
+                        "INELIGIBLE",
+                    )
+                },
+            ),
+            sourceStatus=read().r12Source,
+            pitQualified=False,
+        )
+
+    @routes.get("/r12/{prediction_id}", dependencies=[Depends(guard)])
+    def forecast_evaluation(prediction_id: str) -> dict[str, Any]:
+        row = next((r for r in r12_rows() if r["predictionId"] == prediction_id), None)
+        if row is None:
+            raise HTTPException(404, detail={"code": "direction_forecast_not_found"})
+        return row
 
     return routes

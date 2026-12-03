@@ -8,6 +8,7 @@ from typing import Any
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import require
+from donghak_stock_vision.data.direction_shadow import R12
 from donghak_stock_vision.data.forward_capture import FullMarketScope
 from donghak_stock_vision.data.learning import digest, timestamp
 from donghak_stock_vision.data.schema import SEOUL
@@ -300,6 +301,24 @@ def alignment(d: dict[str, Any], *, clock: Clock = now) -> FrozenJSON:
     )
 
 
+def _direction_registration(
+    d: dict[str, Any], journal: Path, intents: Path, pins: Path, at: datetime
+) -> dict[str, Any]:
+    from donghak_stock_vision.storage import direction_shadow
+
+    registration = direction_shadow.registration(
+        Path(d["registration"]), Path(d["registration_pin_file"])
+    ).to_dict()
+    require(
+        registration["version"] == R12 and registration["source_kind"] == "local_provider_capture",
+        "handoff_r12_real_registration_required",
+    )
+    direction_shadow._request(d, registration)
+    direction_shadow._write_paths(d, registration, journal, intents, pins)
+    direction_shadow._r12_clock(d, at)
+    return registration
+
+
 def after_collection(
     config: SchedulerConfig,
     collection: FrozenJSON,
@@ -335,8 +354,14 @@ def after_collection(
             started = timestamp(clock())
             d = document(str(request))
             require(digest(d) == read_pin(request_pin_file), "shadow_request_pin_mismatch")
-            _request(d)
-            _paths(d, journal, intents, pins)
+            direction = d.get("version") == "direction_shadow_request_v3"
+            if direction:
+                registration = _direction_registration(d, journal, intents, pins, started)
+                source_kind = registration["source_kind"]
+            else:
+                _request(d)
+                _paths(d, journal, intents, pins)
+                source_kind = d["source_kind"]
             require(
                 all(
                     not output.is_relative_to(config.path(name))
@@ -351,17 +376,18 @@ def after_collection(
                 == config.path("operational_root").resolve(),
                 "handoff_operational_owner_mismatch",
             )
-            days, _ = _calendar(d)
-            target = d["target_trading_date"]
-            # Preserve the original sealed-window guard before replaying even
-            # the latest collection source, not just before feature generation.
-            _, info = _model(d)
-            history, _ = _horizon(d, info, days)
-            day = history[-1]
+            if direction:
+                day = d["input_trading_date"]
+            else:
+                days, _ = _calendar(d)
+                # Keep the protected-window guard before any original source replay.
+                _, info = _model(d)
+                history, _ = _horizon(d, info, days)
+                day = history[-1]
             require(any(r["day"] == day for r in successes), "handoff_collection_day_mismatch")
             completion_at = None
             completion = None
-            if d["source_kind"] == "local_provider_capture":
+            if source_kind == "local_provider_capture":
                 completed = [r for r in _records(config) if r["day"] == day]
                 require(len(completed) == 1, "handoff_verified_completion_missing")
                 proof = _verify(config, completed[0])
@@ -375,10 +401,11 @@ def after_collection(
                 completion_at is None or timestamp(completion_at) <= checked,
                 "handoff_completion_after_execution",
             )
-            require(
-                checked.astimezone(SEOUL).date().isoformat() < target,
-                "shadow_target_not_future",
-            )
+            if not direction:
+                require(
+                    checked.astimezone(SEOUL).date().isoformat() < d["target_trading_date"],
+                    "shadow_target_not_future",
+                )
             if completion is not None:
                 d, lineage = _derived_request(config, d, completion, intents, pins)
 
@@ -389,13 +416,20 @@ def after_collection(
                 checked = value
                 return value
 
-            recorded = record(
-                d, journal, read_pin(head_pin_file), intents, pins, clock=ordered_clock
-            ).to_dict()
+            if direction:
+                from donghak_stock_vision.storage import direction_shadow
+
+                recorded = direction_shadow.record(
+                    d, journal, read_pin(head_pin_file), intents, pins
+                )
+            else:
+                recorded = record(
+                    d, journal, read_pin(head_pin_file), intents, pins, clock=ordered_clock
+                ).to_dict()
             result = dict(
-                status="blocked" if recorded["blocked"] else "completed",
+                status="blocked" if recorded.get("blocked") else "completed",
                 input_day=day,
-                source_classification=d["source_kind"],
+                source_classification=source_kind,
                 real_collection_completion_verified=completion_at is not None,
                 completion_recorded_at=completion_at,
                 completion_time_independently_authenticated=False,
