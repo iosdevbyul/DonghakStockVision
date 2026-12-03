@@ -115,6 +115,7 @@ def build(
     exclusions_by_ticker: dict[str, dict[str, int]] | None = None,
     excluded_inputs: dict[tuple[str, str], str] | None = None,
     label_start: date | None = None,
+    include_neutral: bool = False,
 ) -> tuple[list[Sample], dict[str, float], dict[str, int]]:
     contract(h)
     rows, changes = [], {}
@@ -143,7 +144,7 @@ def build(
                 base = bars[i + 1].close
                 change = future[-1].close / base - 1
                 label = direction_label(base, future[-1].close)
-                require(label is not None, "research_neutral_cost_band")
+                require(label is not None or include_neutral, "research_neutral_cost_band")
                 s = Sample(
                     ticker,
                     b.trading_date,
@@ -154,7 +155,7 @@ def build(
                     future[0].trading_date,
                     future[-1].trading_date,
                     max(r.collected_at for r in bars[i : i + h + 2]),
-                    "labeled",
+                    "neutral" if label is None else "labeled",
                     input_hash,
                     tuple(r.trading_date for r in future),
                 )
