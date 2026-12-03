@@ -80,7 +80,12 @@ class _ResearchUnpickler(pickle.Unpickler):
 
 
 def verified_estimator(
-    path: Path, expected_sha256: str, family: str, versions: dict[str, Any]
+    path: Path,
+    expected_sha256: str,
+    family: str,
+    versions: dict[str, Any],
+    *,
+    feature_names: tuple[str, ...] = FEATURES_V2,
 ) -> Any:
     import hashlib
 
@@ -114,13 +119,13 @@ def verified_estimator(
     if family == "linear":
         require(
             type(model) is dict
-            and model["features"] == list(FEATURES_V2)
+            and model["features"] == list(feature_names)
             and model["classes"] == [0, 1],
             "research_checkpoint_linear_contract",
         )
         for key in ("mean", "scale", "coefficient"):
             require(
-                len(model[key]) == len(FEATURES_V2) and all(math.isfinite(v) for v in model[key]),
+                len(model[key]) == len(feature_names) and all(math.isfinite(v) for v in model[key]),
                 "research_checkpoint_linear_shape",
             )
         require(
@@ -138,7 +143,7 @@ def verified_estimator(
         )
         require(
             (type(model).__module__, type(model).__name__) == expected
-            and model.n_features_in_ == len(FEATURES_V2)
+            and model.n_features_in_ == len(feature_names)
             and list(model.classes_) == [0, 1],
             "research_checkpoint_estimator_contract",
         )

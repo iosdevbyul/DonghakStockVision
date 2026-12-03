@@ -20,7 +20,12 @@ from donghak_stock_vision.models import oof_research as design
 from donghak_stock_vision.models import predictive_research as metrics
 from donghak_stock_vision.models import research_v2
 from donghak_stock_vision.models.autonomous import direction_baselines
-from donghak_stock_vision.models.experiment import Candidate, fit_candidate, predict_candidate
+from donghak_stock_vision.models.experiment import (
+    Candidate,
+    estimator_bytes,
+    fit_candidate,
+    predict_candidate,
+)
 from donghak_stock_vision.models.service import provenance
 from donghak_stock_vision.storage import direction_ensemble
 from donghak_stock_vision.storage import predictive_research as r3
@@ -194,6 +199,7 @@ def _fit(
     train: list[Sample],
     *,
     meta: bool = False,
+    projected: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     prior = _one(root, "oof_checkpoint", identity)
     candidate = Candidate(**config["candidate"])
@@ -216,7 +222,11 @@ def _fit(
             json.loads(path.read_text())
             if meta
             else verified_estimator(
-                path, prior["model_id"], candidate.family, plan["code"]["versions"]
+                path,
+                prior["model_id"],
+                candidate.family,
+                plan["code"]["versions"],
+                **({"feature_names": tuple(config["features"])} if projected else {}),
             )
         )
         return model, prior
@@ -230,14 +240,18 @@ def _fit(
     )
     began = time.monotonic()
     artifact: dict[str, Any]
-    if meta:
+    if meta or projected:
+        require(not (meta and projected), "oof_checkpoint_projection_conflict")
         model = fit_candidate(
             candidate, train, feature_names=config.get("features", list(design.ROLES))
         )
-        body = json.dumps(model, sort_keys=True, allow_nan=False)
-        path = root / "models" / f"{identity}.json"
-        write_new(path, body)
-        artifact = dict(checkpoint=str(path.relative_to(root)), model_id=_file_sha256(path))
+        if meta:
+            body = json.dumps(model, sort_keys=True, allow_nan=False)
+            path = root / "models" / f"{identity}.json"
+            write_new(path, body)
+            artifact = dict(checkpoint=str(path.relative_to(root)), model_id=_file_sha256(path))
+        else:
+            artifact = r3._checkpoint(root, identity, estimator_bytes(model))
     else:
         model, artifact = r3._fit(root, plan, config, train, design.population(train), {}, identity)
     value = dict(
