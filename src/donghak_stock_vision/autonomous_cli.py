@@ -79,6 +79,10 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "forecast-reliability-worker",
             "forecast-reliability-run",
             "forecast-reliability-report",
+            "historical-scale-register",
+            "historical-scale-worker",
+            "historical-scale-run",
+            "historical-scale-report",
         ),
     )
     p.add_argument("--selection-policy", choices=("predeclared", "robust"), default="predeclared")
@@ -109,6 +113,39 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
 
 
 def run_command(args: argparse.Namespace) -> int:
+    if args.action.startswith("historical-scale-"):
+        from donghak_stock_vision.storage import historical_scale_study
+
+        if args.action == "historical-scale-worker":
+            require(
+                args.plan is not None and args.attempt is not None,
+                "historical_scale_worker_reference",
+            )
+            worker_entry(args.root, args.plan, args.attempt, consumer=historical_scale_study.worker)
+            return 0
+        if args.action == "historical-scale-register":
+            require(
+                args.request is not None
+                and args.request_pin_file is not None
+                and args.pins_root is not None,
+                "historical_scale_registration_reference",
+            )
+            request = document(str(args.request))
+            require(
+                digest(request) == read_pin(args.request_pin_file), "historical_scale_request_pin"
+            )
+            historical_scale_study.register(request, args.root, args.pins_root)
+            print(json.dumps({"state": "REGISTERED"}))
+            return 0
+        require(args.plan_pin_file is not None, "historical_scale_plan_pin_required")
+        pin = read_pin(args.plan_pin_file)
+        result = (
+            historical_scale_study.report(args.root, pin, archive=args.source_root)
+            if args.action == "historical-scale-report"
+            else historical_scale_study.run(args.root, pin)
+        )
+        print(json.dumps(result, allow_nan=False))
+        return int(result["state"] != "COMPLETE")
     if args.action.startswith("forecast-reliability-"):
         from donghak_stock_vision.storage import forecast_reliability_study
 

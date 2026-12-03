@@ -47,13 +47,17 @@ def classification(
     train: list[Sample],
     valid: list[Sample],
     layout: Features,
+    *,
+    balanced: bool = False,
 ) -> dict[tuple[str, str], float]:
     group = "single" if name == "single16" else "multi"
     tr = [s for s in attached(train, layout, group) if s.label is not None]
     ev = attached(valid, layout, group)
     if not ev or not quality.meets_population(population(tr)):
         return {}
-    choice = Candidate(name, "linear", 1.0, {"solver": "lbfgs", "class_weight": None})
+    choice = Candidate(
+        name, "linear", 1.0, {"solver": "lbfgs", "class_weight": "balanced" if balanced else None}
+    )
     config = dict(candidate=choice.to_dict(), features=list(policy.NAMES[group]))
     identity = digest(dict(plan=plan["pin"], horizon=h, fold=fold, candidate=name))
     model, _ = oof._fit(root, plan, identity, h, config, tr, projected=True)
@@ -80,7 +84,12 @@ def library(
 
 
 def distances(
-    training: list[Analog], queries: list[Analog], at: str, *, trend: bool = False
+    training: list[Analog],
+    queries: list[Analog],
+    at: str,
+    *,
+    trend: bool = False,
+    same_ticker: bool = False,
 ) -> dict[str, dict[str, Any] | None]:
     return dict(
         zip(
@@ -92,6 +101,7 @@ def distances(
                 detailed=True,
                 include_neutral=True,
                 match_trend=trend,
+                same_ticker=same_ticker,
                 max_neighbors=policy.SEARCH_K,
             ),
             strict=True,
@@ -127,6 +137,8 @@ def regression(
     valid: list[Sample],
     layout: Features,
     outcomes: dict[str, float],
+    *,
+    variant: str | None = None,
 ) -> dict[tuple[str, str], dict[str, float]]:
     from sklearn.linear_model import HuberRegressor, Ridge
     from sklearn.preprocessing import StandardScaler
@@ -146,7 +158,7 @@ def regression(
         "forecast_return_label_availability",
     )
     require(name in ("ridge", "huber"), "forecast_return_candidate")
-    identity = digest(dict(plan=plan["pin"], horizon=h, fold=fold, candidate=name))
+    identity = digest(dict(plan=plan["pin"], horizon=h, fold=fold, candidate=variant or name))
     require(
         oof._one(root, "oof_fit_started", identity) is None
         and len(oof._records(root, "oof_fit_started")) < plan["total_fit_ceiling"],
@@ -180,7 +192,7 @@ def regression(
         multiplier=10000,
     )
     config = dict(
-        candidate=name,
+        candidate=variant or name,
         features=list(policy.NAMES["multi"]),
         parameters=plan["catalog"]["returns"][name],
     )
