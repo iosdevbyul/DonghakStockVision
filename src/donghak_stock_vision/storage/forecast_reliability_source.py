@@ -73,6 +73,8 @@ def context(previous: dict[str, Any]) -> tuple[Path, dict[str, Any], dict[str, A
 def prepare(
     origin: dict[str, Any],
     registered: str,
+    *,
+    full_training_owners: bool = False,
 ) -> tuple[
     list[dict[str, Any]],
     list[dict[str, list[dict[str, Any]]]],
@@ -85,6 +87,19 @@ def prepare(
         len(cohorts[0]) == 16 and len(cohorts[1]) == 8 and not set(cohorts[0]) & set(cohorts[1]),
         "forecast_cohort_binding",
     )
+    if full_training_owners:
+        approved = tuple(
+            sorted(set(s["tickers"]) - set(s["heldout_tickers"])) for s in origin["sources"]
+        )
+        require(
+            len(approved) == 2
+            and len(approved[0]) == len(approved[1]) == 16
+            and set(approved[0]) == set(cohorts[0])
+            and set(cohorts[1]) <= set(approved[1])
+            and not set(approved[0]) & set(approved[1]),
+            "forecast_expanded_training_owner",
+        )
+        cohorts = (approved[0], approved[1])
     snapshots, caches, observed = [], [], []
     price: dict[tuple[str, str], dict[int, Window]] = {}
     at = timestamp(registered)

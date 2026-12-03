@@ -75,6 +75,7 @@ def search(
     at: datetime,
     *,
     cross_ticker: bool = False,
+    same_ticker: bool = False,
     match_trend: bool = False,
     detailed: bool = False,
     include_neutral: bool = False,
@@ -85,6 +86,7 @@ def search(
         type(max_neighbors) is int and MIN_NEIGHBORS <= max_neighbors <= 20,
         "price_pattern_neighbor_limit",
     )
+    require(not (same_ticker and cross_ticker), "price_pattern_ticker_filter_conflict")
     eligible = [
         x
         for x in training
@@ -120,6 +122,8 @@ def search(
             past &= (tickers != q.ticker) | (
                 ends < date.fromisoformat(query.feature_start).toordinal()
             )
+        if same_ticker:
+            past &= tickers == q.ticker
         if trends is not None:
             past &= trends == regime(q)[0]
         indices = np.flatnonzero(past)
