@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import tempfile
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -35,11 +36,9 @@ from donghak_stock_vision.storage.shadow_prediction import (
 )
 
 
-def _retain(path: Path, value: str) -> None:
+def _retain(path: Path, value: str, maximum: int = 128 * 1024) -> None:
     if path.exists():
-        require(
-            bounded(path, 128 * 1024).decode() == value + "\n", "handoff_retained_input_conflict"
-        )
+        require(bounded(path, maximum).decode() == value + "\n", "handoff_retained_input_conflict")
     else:
         write_new(path, value)
 
@@ -306,7 +305,7 @@ def alignment(d: dict[str, Any], *, clock: Clock = now) -> FrozenJSON:
 
 
 def _direction_registration(
-    d: dict[str, Any], journal: Path, intents: Path, pins: Path, at: datetime
+    d: dict[str, Any], journal: Path, intents: Path, pins: Path
 ) -> dict[str, Any]:
     from donghak_stock_vision.storage import direction_shadow
 
@@ -319,7 +318,6 @@ def _direction_registration(
     )
     direction_shadow._request(d, registration)
     direction_shadow._write_paths(d, registration, journal, intents, pins)
-    direction_shadow._r12_clock(d, at)
     return registration
 
 
@@ -360,7 +358,10 @@ def after_collection(
             require(digest(d) == read_pin(request_pin_file), "shadow_request_pin_mismatch")
             direction = d.get("version") == "direction_shadow_request_v3"
             if direction:
-                registration = _direction_registration(d, journal, intents, pins, started)
+                registration = _direction_registration(d, journal, intents, pins)
+                from donghak_stock_vision.storage import direction_shadow
+
+                direction_shadow._r12_clock(d, started)
                 source_kind = registration["source_kind"]
             else:
                 _request(d)
@@ -519,7 +520,6 @@ def publish_r12_head(root: Path, path: Path, fingerprint: str, checked_at: str) 
 
 def rolling_forecast(config: SchedulerConfig, options: dict[str, Any]) -> dict[str, Any]:
     """Rebuild a date-scoped request from the original verified completion ledger."""
-    from donghak_stock_vision.storage import direction_shadow
 
     def directory(root: Path) -> Path:
         root.mkdir(mode=0o700, exist_ok=True)
@@ -530,136 +530,215 @@ def rolling_forecast(config: SchedulerConfig, options: dict[str, Any]) -> dict[s
         return root
 
     try:
-        at = timestamp(now())
         fields(options, "template template_pin_file output_root")
-        template = document(options["template"])
-        require(
-            digest(template) == read_pin(Path(options["template_pin_file"])),
-            "shadow_request_pin_mismatch",
-        )
-        require(
-            template["operational"]["root"] == str(config.path("operational_root")),
-            "handoff_operational_owner_mismatch",
-        )
-        policy = _policy(config)
-        month = at.astimezone(SEOUL).year * 12 + at.astimezone(SEOUL).month
-        calendar_candidates: dict[int, dict[str, Any]] = {}
-        for item in template["calendars"] + policy["calendars"]:
-            params = document(item["source"])["params"]
-            key = int(params["selYear"]) * 12 + int(params["selMonth"])
-            if month - 4 <= key <= month + 1:
-                if (
-                    key in calendar_candidates
-                    and calendar_candidates[key]["normalized_pin"] != item["normalized_pin"]
-                ):
-                    require(item in policy["calendars"], "handoff_calendar_conflict")
-                calendar_candidates[key] = item
-        d = template | dict(calendars=[calendar_candidates[k] for k in sorted(calendar_candidates)])
-        days, _ = _calendar(d, maximum_months=6)
-        require(at.astimezone(SEOUL).date().isoformat() in days, "handoff_r12_calendar_not_current")
-        history = sorted(
-            day
-            for day, kind in days.items()
-            if kind == "session"
-            and template["context_window"]["start"] <= day
-            and direction_shadow._session_ready(day) <= at
-        )[-63:]
-        require(bool(history), "handoff_r12_no_closed_session")
-        anchor = history[-1]
-        d = d | dict(
-            input_trading_date=anchor,
-            context_window=template["context_window"] | dict(start=history[0]),
-        )
-        direction_shadow._r12_clock(d, at)
-        records = {record["day"]: record for record in _records(config)}
-        require(anchor in records, "handoff_r12_latest_completion_missing")
-        completion = _verify(config, records[anchor])
-        require(timestamp(completion["at"]) <= at, "handoff_completion_after_execution")
-        root = directory(Path(options["output_root"]))
-        protected = [
+        root = Path(options["output_root"])
+        protected = (
             config.path(name)
             for name in ("runner_root", "capture_root", "operational_root", "policy_root")
-        ]
+        )
         require(
             all(not root.is_relative_to(path) for path in protected),
             "handoff_output_inside_operational_evidence",
         )
-        shard = date.fromisoformat(anchor).strftime("%G-%V")
-        target = directory(root / shard)
-        sources = directory(target / "sources")
-        pins = directory(target / "pins")
-        intents = directory(target / "intents")
-        journal = target / "forecasts.sqlite3"
-        _direction_registration(d, journal, intents, pins, at)
-        evidence = [
-            e
-            for e in template["operational"]["evidence"]
-            if e["kind"] != "forward" or history[0] <= document(e["plan"])["day"] <= anchor
-        ]
-        retained_days = {document(e["plan"])["day"] for e in evidence if e["kind"] == "forward"}
-        for day in history:
-            if day in retained_days or day not in records:
-                continue
-            record_owner = records[day]
-            prefix = digest(record_owner)
-            original = sources / (prefix + ".json")
-            _retain(original, FrozenJSON.freeze(record_owner["plan"]).payload_json)
-            files = {}
-            for name in ("plan_pin", "capture_pin", "batch_pin"):
-                file = pins / f"{prefix}-{name}.pin"
-                _retain(file, record_owner[name])
-                files[name + "_file"] = str(file)
-            evidence.append(
-                dict(
-                    kind="forward",
-                    capture_root=str(config.path("capture_root")),
-                    plan=str(original),
-                    attempt=record_owner["attempt"],
-                    authorization=record_owner["authorization"],
-                    authorization_policy="operator_full_market_recurring_v1",
-                    **files,
-                )
-            )
-        with (config.path("operational_root") / DB).open("rb") as source:
-            db_pin = hashlib.file_digest(source, "sha256").hexdigest()
-        d["operational"] = d["operational"] | dict(pin=db_pin, evidence=evidence)
-        request = FrozenJSON.freeze(d)
-        request_path = sources / (request.identifier + "-forecast.json")
-        request_pin = pins / (request.identifier + "-forecast.pin")
-        _retain(request_path, request.payload_json)
-        _retain(request_pin, request.identifier)
-        head = _rolling_head(journal, pins)
-        result = direction_shadow.record(d, journal, head, intents, pins)
-        released = FrozenJSON.freeze(direction_shadow.report(d, journal, result["head_pin"]))
-        publication = target / (released.identifier + "-publication.json")
-        _retain(publication, released.payload_json)
-        with publication.open("rb") as source:
-            publication_sha = hashlib.file_digest(source, "sha256").hexdigest()
-        _retain(pins / (released.identifier + "-publication.sha256"), publication_sha)
-        publish_r12_head(
-            root, publication, publication_sha, released.to_dict()["r12Source"]["checkedAt"]
-        )
-        return dict(
-            status="completed",
-            input_day=anchor,
-            request=str(request_path),
-            request_pin_file=str(request_pin),
-            journal=str(journal),
-            pins_root=str(pins),
-            publication=str(publication),
-            publication_sha256=publication_sha,
-            recording=result,
-            network_requests=0,
-            pit_qualified=False,
-        )
+        root = directory(root)
+        with lock(root, ".r12-rolling.lock"):
+            return _rolling_forecast(config, options, root, directory)
     except (ValueError, OSError, KeyError, TypeError, sqlite3.Error) as error:
-        reason = str(error)
         return dict(
             status="blocked",
-            reason=reason
-            if re.fullmatch(r"[a-z][a-z0-9_]{0,159}", reason)
-            else "handoff_r12_failed",
+            reason=_r12_reason(error),
             journal_write_outcome="inspect_retained_checkpoints_and_intents",
             network_requests=0,
             pit_qualified=False,
         )
+
+
+def _rolling_forecast(
+    config: SchedulerConfig,
+    options: dict[str, Any],
+    root: Path,
+    directory: Callable[[Path], Path],
+) -> dict[str, Any]:
+    from donghak_stock_vision.storage import direction_shadow
+
+    at = timestamp(now())
+    template = document(options["template"])
+    require(
+        digest(template) == read_pin(Path(options["template_pin_file"])),
+        "shadow_request_pin_mismatch",
+    )
+    require(
+        template["operational"]["root"] == str(config.path("operational_root")),
+        "handoff_operational_owner_mismatch",
+    )
+    policy = _policy(config)
+    month = at.astimezone(SEOUL).year * 12 + at.astimezone(SEOUL).month
+    calendar_candidates: dict[int, dict[str, Any]] = {}
+    for item in template["calendars"] + policy["calendars"]:
+        params = document(item["source"])["params"]
+        key = int(params["selYear"]) * 12 + int(params["selMonth"])
+        if month - 4 <= key <= month + 1:
+            if (
+                key in calendar_candidates
+                and calendar_candidates[key]["normalized_pin"] != item["normalized_pin"]
+            ):
+                require(item in policy["calendars"], "handoff_calendar_conflict")
+            calendar_candidates[key] = item
+    d = template | dict(calendars=[calendar_candidates[k] for k in sorted(calendar_candidates)])
+    days, _ = _calendar(d, maximum_months=6)
+    require(at.astimezone(SEOUL).date().isoformat() in days, "handoff_r12_calendar_not_current")
+    history = sorted(
+        day
+        for day, kind in days.items()
+        if kind == "session"
+        and template["context_window"]["start"] <= day
+        and direction_shadow._session_ready(day) <= at
+    )[-63:]
+    require(bool(history), "handoff_r12_no_closed_session")
+    anchor = history[-1]
+    d = d | dict(
+        input_trading_date=anchor,
+        context_window=template["context_window"] | dict(start=history[0]),
+    )
+    records = {record["day"]: record for record in _records(config)}
+    shard = date.fromisoformat(anchor).strftime("%G-%V")
+    target = directory(root / shard)
+    sources = directory(target / "sources")
+    pins = directory(target / "pins")
+    intents = directory(target / "intents")
+    journal = target / "forecasts.sqlite3"
+    _direction_registration(d, journal, intents, pins)
+    evidence = [
+        e
+        for e in template["operational"]["evidence"]
+        if e["kind"] != "forward" or history[0] <= document(e["plan"])["day"] <= anchor
+    ]
+    retained_days = {document(e["plan"])["day"] for e in evidence if e["kind"] == "forward"}
+    for day in history:
+        if day in retained_days or day not in records:
+            continue
+        record_owner = records[day]
+        prefix = digest(record_owner)
+        original = sources / (prefix + ".json")
+        _retain(original, FrozenJSON.freeze(record_owner["plan"]).payload_json)
+        files = {}
+        for name in ("plan_pin", "capture_pin", "batch_pin"):
+            file = pins / f"{prefix}-{name}.pin"
+            _retain(file, record_owner[name])
+            files[name + "_file"] = str(file)
+        evidence.append(
+            dict(
+                kind="forward",
+                capture_root=str(config.path("capture_root")),
+                plan=str(original),
+                attempt=record_owner["attempt"],
+                authorization=record_owner["authorization"],
+                authorization_policy="operator_full_market_recurring_v1",
+                **files,
+            )
+        )
+    with (config.path("operational_root") / DB).open("rb") as source:
+        db_pin = hashlib.file_digest(source, "sha256").hexdigest()
+    d["operational"] = d["operational"] | dict(pin=db_pin, evidence=evidence)
+    request = FrozenJSON.freeze(d)
+    request_path = sources / (request.identifier + "-forecast.json")
+    request_pin = pins / (request.identifier + "-forecast.pin")
+    _retain(request_path, request.payload_json)
+    _retain(request_pin, request.identifier)
+    result: dict[str, Any] = dict(new_predictions=0)
+    try:
+        direction_shadow._r12_clock(d, at)
+        require(anchor in records, "handoff_r12_latest_completion_missing")
+        completion = _verify(config, records[anchor])
+        require(timestamp(completion["at"]) <= at, "handoff_completion_after_execution")
+        head = _rolling_head(journal, pins)
+        result = dict(new_predictions=None, journal_write_outcome="inspect_retained_events")
+        result = direction_shadow.record(d, journal, head, intents, pins)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        result["reason"] = _r12_reason(error)
+    outcomes, streams = _r12_rolling_outcomes(d, root, request_path, request_pin)
+    if not streams and "reason" in result:
+        return dict(
+            status="blocked",
+            input_day=anchor,
+            reason=result["reason"],
+            recording=result,
+            evaluation=outcomes,
+            network_requests=0,
+            pit_qualified=False,
+        )
+    if streams:
+        released = FrozenJSON.freeze(
+            direction_shadow.publish_streams(
+                dict(version="direction_shadow_collection_v1", streams=streams)
+            )
+        )
+    else:
+        released = FrozenJSON.freeze(direction_shadow.report(d, journal, result["head_pin"]))
+    publication = target / (released.identifier + "-publication.json")
+    _retain(publication, released.payload_json, 10 * 1024**2)
+    with publication.open("rb") as source:
+        publication_sha = hashlib.file_digest(source, "sha256").hexdigest()
+    _retain(pins / (released.identifier + "-publication.sha256"), publication_sha)
+    publish_r12_head(
+        root, publication, publication_sha, released.to_dict()["r12Source"]["checkedAt"]
+    )
+    return dict(
+        status="completed",
+        input_day=anchor,
+        request=str(request_path),
+        request_pin_file=str(request_pin),
+        journal=str(journal),
+        pins_root=str(pins),
+        publication=str(publication),
+        publication_sha256=publication_sha,
+        recording=result,
+        evaluation=outcomes,
+        network_requests=0,
+        pit_qualified=False,
+    )
+
+
+def _r12_reason(error: Exception) -> str:
+    reason = str(error)
+    return reason if re.fullmatch(r"[a-z][a-z0-9_]{0,159}", reason) else "handoff_r12_failed"
+
+
+def _r12_rolling_outcomes(
+    request: dict[str, Any],
+    root: Path,
+    request_path: Path,
+    request_pin: Path,
+    *,
+    at: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resolve original official outcomes across the existing publication stream bound."""
+    from donghak_stock_vision.storage import direction_shadow
+    from donghak_stock_vision.storage.forward_signal_journal import GENESIS
+
+    shards = sorted(
+        shard
+        for shard in root.iterdir()
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}", shard.name)
+        and (shard / "forecasts.sqlite3").is_file()
+    )[-10:]
+    outcomes = []
+    streams = []
+    for shard in shards:
+        journal = shard / "forecasts.sqlite3"
+        pins = shard / "pins"
+        head = _rolling_head(journal, pins)
+        if head == GENESIS:
+            continue
+        result = direction_shadow.resolve(request, journal, head, shard / "intents", pins, at=at)
+        outcomes.append(dict(shard=shard.name, **result))
+        streams.append(
+            dict(
+                kind="direction_v3",
+                request=str(request_path),
+                request_pin_file=str(request_pin),
+                journal=str(journal),
+                head_pin_file=str(pins / f"head-{result['head_pin']}.pin"),
+            )
+        )
+    return outcomes, streams

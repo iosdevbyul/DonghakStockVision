@@ -669,6 +669,7 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
     from donghak_stock_vision.direction_shadow_routes import DirectionPublication
     from donghak_stock_vision.models.direction_evaluation import publication
     from donghak_stock_vision.models.direction_forecast import outcome_experience, performance
+    from donghak_stock_vision.storage.shadow_handoff import _r12_rolling_outcomes
 
     d, _, _ = direction_source
     previous = owner.registration(
@@ -710,7 +711,15 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
     d = d | dict(
         registration=str(tmp_path / "r12.json"), registration_pin_file=str(tmp_path / "r12.pin")
     )
-    journal, intents, pins = paths(tmp_path / "output")
+    root = tmp_path / "output"
+    root.mkdir(mode=0o700)
+    shard = root / anchor.strftime("%G-%V")
+    _, intents, pins = paths(shard)
+    journal = shard / "forecasts.sqlite3"
+    request = FrozenJSON.freeze(d)
+    request_path, request_pin = root / "request.json", root / "request.pin"
+    write_new(request_path, request.payload_json)
+    write_new(request_pin, request.identifier)
     deadline = entry_deadline(h1_entry)
     with pytest.raises(ValueError, match="entry_cutoff_passed"):
         owner.record(d, journal, GENESIS, intents, pins, at=deadline)
@@ -735,11 +744,16 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
     assert counts["DATA_UNAVAILABLE"] == counts["PENDING"] == 2
     counts = owner.maturity(d, journal, head, at=h1_ready)["counts"]
     assert counts["MATURED"] == counts["PENDING"] == 2
-    h1 = owner.resolve(d, journal, head, intents, pins, at=h1_ready)
+    outcomes, streams = _r12_rolling_outcomes(d, root, request_path, request_pin, at=h1_ready)
+    h1 = outcomes[0]
     assert h1["pending"] == 2
-    h5 = owner.resolve(d, journal, h1["head_pin"], intents, pins, at=h5_ready)
+    assert streams[0]["head_pin_file"] == str(pins / f"head-{h1['head_pin']}.pin")
+    outcomes, streams = _r12_rolling_outcomes(d, root, request_path, request_pin, at=h5_ready)
+    h5 = outcomes[0]
     assert h5["pending"] == 0
-    all_done = owner.report(d, journal, h5["head_pin"], at=h5_ready)["predictions"]
+    all_done = owner.publish_streams(
+        dict(version="direction_shadow_collection_v1", streams=streams), at=h5_ready
+    )["predictions"]
     for earlier, later in zip(pending, all_done, strict=True):
         assert earlier["r12Evidence"]["forecastHash"] == later["r12Evidence"]["forecastHash"]
         assert earlier["score"] == later["score"]

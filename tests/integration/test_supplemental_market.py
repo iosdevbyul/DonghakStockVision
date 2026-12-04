@@ -131,3 +131,15 @@ def test_unrecognized_license_not_retained_and_api_reads_private_prices(tmp_path
         assert client.get(f"{paths}/coverage", headers=auth).status_code == 200
         assert client.get(f"{paths}/collection/status", headers=auth).status_code == 200
         assert client.get("/api/v1/health").status_code == 200
+
+
+def test_missing_supplemental_archive_does_not_hide_other_api_routes(tmp_path: Path) -> None:
+    def authorize(token: str) -> Principal | None:
+        return Principal("reader", frozenset({"research:read"})) if token == "local" else None
+
+    app = create_app(supplemental_routes=router(tmp_path / "missing", authorize))
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234)) as client:
+        auth = {"Authorization": "Bearer local"}
+        assert client.get("/api/v1/market-data/bars", headers=auth).status_code == 503
+        assert client.get("/api/v1/market-data/providers", headers=auth).status_code == 200
+        assert client.get("/api/v1/health").status_code == 200

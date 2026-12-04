@@ -105,11 +105,8 @@ def main(argv: list[str] | None = None) -> None:
         from donghak_stock_vision.api.supplemental_market_routes import (
             router as supplemental_router,
         )
-        from donghak_stock_vision.storage.supplemental_market import connect
 
         try:
-            with connect(args.supplemental_market_root):
-                pass
             supplemental_authorize = ScopedBearerAuthority(
                 [
                     (
@@ -121,10 +118,8 @@ def main(argv: list[str] | None = None) -> None:
             supplemental_routes = supplemental_router(
                 args.supplemental_market_root, supplemental_authorize, args.supplemental_krx_root
             )
-        except (OSError, ValueError):
-            raise SystemExit(
-                "supplemental market database or approved credential unavailable"
-            ) from None
+        except ValueError:
+            raise SystemExit("supplemental approved credential unavailable") from None
 
     direction_reader = None
     direction_authorize = None
