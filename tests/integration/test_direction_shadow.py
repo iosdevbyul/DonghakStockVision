@@ -685,6 +685,7 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
         )
 
     monkeypatch.setattr(owner, "model_reference", fixture_reference)
+    monkeypatch.setattr(owner, "probe", healthy)
     h1_entry, h1_sessions, _ = owner._schedule(d, 1)
     _, h5_sessions, _ = owner._schedule(d, 5)
     anchor = date.fromisoformat(d["input_trading_date"])
