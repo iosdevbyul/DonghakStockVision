@@ -69,6 +69,9 @@ def parser() -> argparse.ArgumentParser:
         "--r12-publication-root", type=Path, help="private R12 journal publication directory"
     )
     result.add_argument("--direction-read-token-env")
+    result.add_argument("--supplemental-market-root", type=Path)
+    result.add_argument("--supplemental-krx-root", type=Path)
+    result.add_argument("--supplemental-read-token-env")
     result.add_argument("--direction-only", action="store_true")
     result.add_argument("--ai-management-root", type=Path)
     result.add_argument("--ai-model-config", type=Path)
@@ -82,6 +85,47 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> None:
     load_dotenv()
     args = parser().parse_args(argv)
+    supplemental_routes = None
+    if any(
+        (
+            args.supplemental_market_root,
+            args.supplemental_krx_root,
+            args.supplemental_read_token_env,
+        )
+    ):
+        if (
+            not args.supplemental_market_root
+            or not args.supplemental_read_token_env
+            or args.host not in ("127.0.0.1", "::1")
+        ):
+            parser().error(
+                "supplemental market data requires a private root, token env and loopback"
+            )
+        from donghak_stock_vision.ai_model_routes import Principal, ScopedBearerAuthority
+        from donghak_stock_vision.api.supplemental_market_routes import (
+            router as supplemental_router,
+        )
+        from donghak_stock_vision.storage.supplemental_market import connect
+
+        try:
+            with connect(args.supplemental_market_root):
+                pass
+            supplemental_authorize = ScopedBearerAuthority(
+                [
+                    (
+                        os.environ.get(args.supplemental_read_token_env, ""),
+                        Principal("market-reader", frozenset({"research:read"})),
+                    )
+                ],
+            )
+            supplemental_routes = supplemental_router(
+                args.supplemental_market_root, supplemental_authorize, args.supplemental_krx_root
+            )
+        except (OSError, ValueError):
+            raise SystemExit(
+                "supplemental market database or approved credential unavailable"
+            ) from None
+
     direction_reader = None
     direction_authorize = None
     if any(
@@ -184,6 +228,7 @@ def main(argv: list[str] | None = None) -> None:
         and not args.direction_only
         and not args.study_snapshot
         and not args.research_lab_root
+        and supplemental_routes is None
     ):
         parser().error("a research snapshot or approved research lab index is required")
 
@@ -380,6 +425,7 @@ def main(argv: list[str] | None = None) -> None:
         study_reader=study_reader,
         direction_reader=direction_reader,
         direction_authorize=direction_authorize,
+        supplemental_routes=supplemental_routes,
         lab_reader=lab_reader,
         lab_authorize=lab_authorize,
         ohlcv_reader=ohlcv_reader,
@@ -396,6 +442,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     if (
         direction_reader is not None
+        or supplemental_routes is not None
         or portfolio_reader is not None
         or study_reader is not None
         or lab_reader is not None

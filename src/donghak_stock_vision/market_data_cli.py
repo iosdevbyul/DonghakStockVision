@@ -3,7 +3,7 @@
 import argparse
 import gzip
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +15,31 @@ from donghak_stock_vision.storage.market_analytics import analyze_market_data, v
 
 
 def add_commands(sub: Any) -> None:
-    group = sub.add_parser("market-data", help="bounded, offline, read-only descriptive analytics")
+    group = sub.add_parser(
+        "market-data", help="market analytics and private supplemental collection"
+    )
     views = group.add_subparsers(dest="market_view", required=True)
+    views.add_parser("providers", help="provider capabilities and permission status")
+    for name in ("collect", "bars", "quotes", "coverage", "collection-status", "compare"):
+        cmd = views.add_parser(name)
+        cmd.add_argument("--root", type=Path, required=True)
+        if name in ("collect", "bars"):
+            cmd.add_argument("--source", default="aikstockdata")
+            cmd.add_argument("--interval", default="1d")
+        if name == "collect":
+            cmd.add_argument("--listing", action="append", help="repeat TICKER:MARKET (max six)")
+        if name in ("bars", "quotes", "compare"):
+            cmd.add_argument("--ticker", required=name == "compare")
+        if name in ("bars", "compare"):
+            cmd.add_argument("--start", type=date.fromisoformat, required=name == "compare")
+            cmd.add_argument("--end", type=date.fromisoformat, required=name == "compare")
+        if name == "bars":
+            cmd.add_argument("--as-of", type=datetime.fromisoformat)
+            cmd.add_argument("--limit", type=int, default=100)
+            cmd.add_argument("--offset", type=int, default=0)
+        if name == "compare":
+            cmd.add_argument("--krx-root", type=Path, required=True)
+            cmd.add_argument("--record", action="store_true")
     for name in ("summary", "history", "quality", "sma-analysis"):
         cmd = views.add_parser(name)
         cmd.add_argument("--db", dest="market_db", type=Path, required=True)
@@ -38,7 +61,60 @@ def add_commands(sub: Any) -> None:
             cmd.add_argument("--partition", choices=("training", "tuning"), required=True)
 
 
+def _supplemental(args: argparse.Namespace) -> int:
+    from donghak_stock_vision.providers.supplemental import PROVIDERS
+    from donghak_stock_vision.storage.supplemental_market import (
+        DEFAULT_LISTINGS,
+        bars,
+        collect,
+        collection_status,
+        compare,
+        coverage,
+        record_comparison,
+    )
+
+    view = args.market_view
+    result: Any
+    if view == "providers":
+        result = PROVIDERS
+    elif view == "collect":
+        result = collect(
+            args.root,
+            args.listing or list(DEFAULT_LISTINGS),
+            source=args.source,
+            interval=args.interval,
+        )
+    elif view == "bars":
+        result = bars(
+            args.root,
+            ticker=args.ticker,
+            source=args.source,
+            interval=args.interval,
+            start=args.start,
+            end=args.end,
+            as_of=args.as_of,
+            limit=args.limit,
+            offset=args.offset,
+        )
+    elif view == "quotes":
+        result = bars(args.root, ticker=args.ticker, latest=True)
+    elif view == "coverage":
+        result = coverage(args.root)
+    elif view == "collection-status":
+        result = collection_status(args.root)
+    else:
+        result = compare(
+            args.root, args.krx_root, ticker=args.ticker, start=args.start, end=args.end
+        )
+        if args.record:
+            result["report_sha256"] = record_comparison(args.root, result)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.market_view not in ("summary", "history", "quality", "sma-analysis"):
+        return _supplemental(args)
     require(
         args.split.is_file() and args.split.stat().st_size <= 256 * 1024,
         "bounded_split_file_required",
