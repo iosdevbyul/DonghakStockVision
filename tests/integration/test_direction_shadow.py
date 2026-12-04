@@ -22,6 +22,7 @@ from tests.integration.test_shadow_prediction import (
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.official_evidence import KIND_URL, normalize_month
+from donghak_stock_vision.data.direction_shadow import R12, R12_REQUEST, entry_deadline
 from donghak_stock_vision.data.learning import digest
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.models.direction_evaluation import summarize
@@ -658,3 +659,279 @@ def test_r5_prices_and_paired_baselines_reconstruct_in_publication(tmp_path: Pat
     path.write_text(json.dumps(release))
     with pytest.raises(ValueError, match="publication_unavailable"):
         DirectionPublication(path, sha(path))
+
+
+def test_r12_sealed_h1_h5_maturity_and_read_views(
+    direction_source: tuple[dict[str, Any], datetime, datetime],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from donghak_stock_vision.direction_shadow_routes import DirectionPublication
+    from donghak_stock_vision.models.direction_evaluation import publication
+    from donghak_stock_vision.models.direction_forecast import outcome_experience, performance
+
+    d, _, _ = direction_source
+    previous = owner.registration(
+        Path(d["registration"]), Path(d["registration_pin_file"])
+    ).to_dict()
+    original_reference = owner.model_reference
+
+    def fixture_reference(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        model = original_reference(*args, **kwargs)
+        return model | dict(
+            lineage=dict(
+                exposed_through="2026-10-01", source_pin=digest("fixture"), descriptive_only=False
+            )
+        )
+
+    monkeypatch.setattr(owner, "model_reference", fixture_reference)
+    monkeypatch.setattr(owner, "probe", healthy)
+    h1_entry, h1_sessions, _ = owner._schedule(d, 1)
+    _, h5_sessions, _ = owner._schedule(d, 5)
+    anchor = date.fromisoformat(d["input_trading_date"])
+    now = datetime.combine(anchor + timedelta(days=1), time(8, 15), SEOUL)
+    h1_ready = datetime.combine(
+        date.fromisoformat(h1_sessions[-1]) + timedelta(days=1), time(10), SEOUL
+    )
+    h5_ready = datetime.combine(
+        date.fromisoformat(h5_sessions[-1]) + timedelta(days=1), time(10), SEOUL
+    )
+    registration = owner.register(
+        dict(
+            version=R12_REQUEST,
+            models=[previous["models"][h]["reference"] for h in ("1", "5")],
+            tickers=previous["tickers"],
+            source_kind="offline_fixture",
+        ),
+        at=now - timedelta(hours=1),
+    )
+    write_new(tmp_path / "r12.json", registration.payload_json)
+    write_new(tmp_path / "r12.pin", registration.identifier)
+    d = d | dict(
+        registration=str(tmp_path / "r12.json"), registration_pin_file=str(tmp_path / "r12.pin")
+    )
+    journal, intents, pins = paths(tmp_path / "output")
+    deadline = entry_deadline(h1_entry)
+    with pytest.raises(ValueError, match="entry_cutoff_passed"):
+        owner.record(d, journal, GENESIS, intents, pins, at=deadline)
+    with pytest.raises(ValueError, match="replay_forbidden"):
+        owner.record(d | dict(mode="historical_replay"), journal, GENESIS, intents, pins, at=now)
+    assert not journal.exists()
+    with pytest.raises(ValueError, match="ticker_scope"):
+        owner.record(d, journal, GENESIS, intents, pins, at=now, tickers=("999999",))
+    recorded = owner.record(d, journal, GENESIS, intents, pins, at=now, tickers=("000001",))
+    assert recorded["new_predictions"] == 2
+    recorded = owner.record(d, journal, recorded["head_pin"], intents, pins, at=now)
+    assert recorded["new_predictions"] == recorded["duplicates"] == 2
+    head = recorded["head_pin"]
+    assert owner.record(d, journal, head, intents, pins, at=deadline)["duplicates"] == 4
+    pending = owner.report(d, journal, head, at=now)["predictions"]
+    assert {row["r12Evidence"]["status"] for row in pending} == {"PENDING"}
+    assert all(row["r5Evidence"]["baseClose"] is None for row in pending)
+    assert performance(pending)["metrics"]["model"]["accuracy"] is None
+
+    before_receipt = h1_ready - timedelta(hours=3)
+    counts = owner.maturity(d, journal, head, at=before_receipt)["counts"]
+    assert counts["DATA_UNAVAILABLE"] == counts["PENDING"] == 2
+    counts = owner.maturity(d, journal, head, at=h1_ready)["counts"]
+    assert counts["MATURED"] == counts["PENDING"] == 2
+    h1 = owner.resolve(d, journal, head, intents, pins, at=h1_ready)
+    assert h1["pending"] == 2
+    h5 = owner.resolve(d, journal, h1["head_pin"], intents, pins, at=h5_ready)
+    assert h5["pending"] == 0
+    all_done = owner.report(d, journal, h5["head_pin"], at=h5_ready)["predictions"]
+    for earlier, later in zip(pending, all_done, strict=True):
+        assert earlier["r12Evidence"]["forecastHash"] == later["r12Evidence"]["forecastHash"]
+        assert earlier["score"] == later["score"]
+        assert later["r12Evidence"]["status"] == "EVALUATED"
+        assert later["r12Evidence"]["targetDate"] == later["outcomeSessions"][-1]
+        assert later["r5Evidence"]["baseClose"] > 0
+        experience = outcome_experience(later)
+        assert experience is not None
+        assert experience["correct"] == later["r5Evidence"]["correct"]
+        assert experience["availableAt"] == later["r12Evidence"]["evaluatedAt"]
+    assert (
+        owner.resolve(d, journal, h5["head_pin"], intents, pins, at=h5_ready)["head_pin"]
+        == h5["head_pin"]
+    )
+
+    pin, events = owner.verify(d, journal, h5["head_pin"])
+    released = publication(pin.to_dict(), events, now=h5_ready)
+    artifact = FrozenJSON.freeze(released)
+    write_new(tmp_path / "publication.json", artifact.payload_json)
+    assert (
+        len(
+            DirectionPublication(tmp_path / "publication.json", sha(tmp_path / "publication.json"))
+            .read()
+            .predictions
+        )
+        == 4
+    )
+
+    # Explicitly model an earlier system clock at the export boundary.
+    export = owner.experiences(
+        d,
+        journal,
+        h5["head_pin"],
+        as_of=now - timedelta(days=365),
+        model_id=previous["models"]["1"]["experiment_id"],
+        horizon=1,
+    )
+    assert export["status"] == "BLOCKED"
+    assert export["eligible_training_rows"] == export["experience_rows"] == []
+
+
+def test_r12_paired_metrics_and_neutral_experience() -> None:
+    from donghak_stock_vision.models.direction_forecast import outcome_experience, performance
+
+    rows = []
+    for index, (label, correct, status) in enumerate(
+        [
+            (1, True, "EVALUATED"),
+            (0, False, "EVALUATED"),
+            (None, None, "EVALUATED"),
+            (None, None, "PENDING"),
+        ]
+    ):
+        rows.append(
+            dict(
+                predictionId=digest(index),
+                modelId=digest("model"),
+                modelSha256=digest("sha"),
+                ticker=f"{index + 1:06}",
+                horizon=1,
+                inputTradingDate="2026-11-23",
+                labelContract="future_delayed_direction_v3",
+                actualLabel=label,
+                predictedClass=1,
+                score=0.8,
+                r5Evidence=dict(correct=correct, actualReturn=0.002 if label is None else 0.03),
+                r12Evidence=dict(
+                    status=status,
+                    targetDate="2026-11-25",
+                    evaluationId=digest(["eval", index]) if status == "EVALUATED" else None,
+                    evaluatedAt="2026-11-26T08:00:00+09:00",
+                    featureDigest=digest("features"),
+                    regimes=["sideways", "low_volatility", "normal_volume"],
+                    baselineScores=dict(training_prior=0.4, momentum=0.8, mean_reversion=0.2),
+                    squaredProbabilityError=None if label is None else (0.8 - label) ** 2,
+                ),
+            )
+        )
+    report = performance(rows)
+    assert (report["total"], report["evaluated"], report["neutral"], report["binaryEligible"]) == (
+        4,
+        3,
+        1,
+        2,
+    )
+    assert report["localNonoverlappingAnchors"] == 1
+    assert report["metrics"]["model"]["correct"] == report["metrics"]["model"]["incorrect"] == 1
+    assert report["metrics"]["model"]["accuracy"] == 0.5
+    assert report["metrics"]["model"]["fpr"] == 1
+    assert set(report["metrics"]) == {"model", "training_prior", "momentum", "mean_reversion"}
+    assert all(value["n"] == 2 for value in report["metrics"].values())
+    assert [e["actualDirection"] for row in rows if (e := outcome_experience(row))] == [
+        "up",
+        "down",
+        "neutral",
+    ]
+
+
+def test_r12_experience_collection_rejects_duplicate_forecasts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registration = FrozenJSON.freeze(dict(version=R12))
+    stream_items: list[dict[str, str]] = []
+    streams = dict(version="direction_shadow_collection_v1", streams=stream_items)
+    for key in ("older", "newer"):
+        request = tmp_path / f"{key}.json"
+        pin = tmp_path / f"{key}.pin"
+        head = tmp_path / f"{key}-head.pin"
+        body = FrozenJSON.freeze(dict(operational=dict(root="/archive")))
+        write_new(request, body.payload_json)
+        write_new(pin, body.identifier)
+        write_new(head, digest(key))
+        stream_items.append(
+            dict(
+                kind="direction_v3",
+                request=str(request),
+                request_pin_file=str(pin),
+                journal=str(tmp_path / f"{key}.sqlite3"),
+                head_pin_file=str(head),
+            )
+        )
+
+    def verified(
+        _request: dict[str, Any], path: Path, head: str
+    ) -> tuple[FrozenJSON, list[dict[str, Any]]]:
+        return registration, [dict(event_id=head, recorded_at=1 if path.stem == "older" else 2)]
+
+    monkeypatch.setattr(owner, "verify", verified)
+    reg, entries, heads = owner._experience_entries(streams, None, None)
+    assert reg == registration
+    assert [entry["event_id"] for entry in entries] == heads == [digest("older"), digest("newer")]
+    monkeypatch.setattr(owner, "verify", lambda *_: (registration, [entries[0]]))
+    with pytest.raises(ValueError, match="duplicate_experience_event"):
+        owner._experience_entries(streams, None, None)
+
+
+def test_r12_api_reads_new_publication_without_restarting(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from donghak_stock_vision.ai_model_routes import Principal, ScopedBearerAuthority
+    from donghak_stock_vision.api.app import create_app
+    from donghak_stock_vision.direction_shadow_routes import DirectionPublication
+    from donghak_stock_vision.storage.shadow_handoff import publish_r12_head
+
+    root = tmp_path / "journal"
+    shard = root / "2026-49"
+    shard.mkdir(parents=True, mode=0o700)
+    root.chmod(0o700)
+    legacy = tmp_path / "legacy.json"
+    release = summarize([], [])
+    write_new(legacy, FrozenJSON.freeze(release).payload_json)
+
+    def release_r12(day: str) -> tuple[Path, str]:
+        checked = f"{day}T13:00:00+00:00"
+        version = FrozenJSON.freeze(
+            release
+            | dict(
+                r12Source=dict(
+                    checkedAt=checked,
+                    sourceTradeDate=day,
+                    lastReceiptAt=checked,
+                    sourceArchivePin=digest(day),
+                    readiness="BLOCKED",
+                    blockers=[],
+                    eligibleTickers=[],
+                )
+            )
+        )
+        path = shard / f"{version.identifier}-publication.json"
+        write_new(path, version.payload_json)
+        publish_r12_head(root, path, sha(path), checked)
+        return path, checked
+
+    previous, stamp = release_r12("2026-12-03")
+    reader = DirectionPublication(legacy, sha(legacy), r12_root=root)
+    secret = "offline-r12-reader-test-12345678"
+    authority = ScopedBearerAuthority([(secret, Principal("reader", frozenset({"research:read"})))])
+    app = create_app(direction_reader=reader, direction_authorize=authority)
+    route = "/api/v1/research/predictions/r12/status"
+    auth = {"Authorization": "Bearer " + secret}
+    with TestClient(app, client=("127.0.0.1", 1234), base_url="http://127.0.0.1") as client:
+        assert (
+            client.get(route, headers=auth).json()["sourceStatus"]["sourceTradeDate"]
+            == "2026-12-03"
+        )
+        updated, _ = release_r12("2026-12-04")
+        publish_r12_head(root, previous, sha(previous), stamp)
+        assert (
+            client.get(route, headers=auth).json()["sourceStatus"]["sourceTradeDate"]
+            == "2026-12-04"
+        )
+        assert reader.read().r12Source is None
+        updated.write_bytes(b"corrupted")
+        assert client.get(route, headers=auth).status_code == 503
+        assert client.get("/api/v1/research/predictions", headers=auth).status_code == 200

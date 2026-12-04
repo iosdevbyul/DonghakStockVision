@@ -622,3 +622,129 @@ def test_old_completion_remains_verified_after_current_lag_expires(setup: Schedu
     view = backlog(setup, AT + timedelta(days=20)).to_dict()
     assert [r["day"] for r in view["completed"]] == ["2025-07-03"]
     assert "2025-07-03" not in view["expired_dates"] and view["due_dates"] == []
+
+
+@pytest.mark.parametrize("publication_transport_failure", [False, True])
+def test_calendar_policy_recovers_older_sessions_and_collects_after_openapi_window(
+    setup: SchedulerConfig,
+    publication_transport_failure: bool,
+) -> None:
+    import calendar
+    import hashlib
+    from datetime import UTC, date, time
+
+    from donghak_stock_vision.backtest.official_evidence import KIND_URL, normalize_month
+    from donghak_stock_vision.data.schema import SEOUL
+    from donghak_stock_vision.storage.krx_recurring import CALENDAR_POLICY, collection_eligible
+
+    raw = b'<table id="calBig">'
+    for week in calendar.monthcalendar(2025, 7):
+        raw += b"<tr>"
+        for weekday, day in enumerate(week):
+            css = "sat" if weekday == 5 else "sun" if weekday == 6 else ""
+            phrase = " 대체휴일" if day == 15 else ""
+            raw += f'<td class="{css}">{str(day) + phrase if day else ""}</td>'.encode()
+        raw += b"</tr>"
+    raw += b"</table>"
+    meta = dict(
+        url=KIND_URL,
+        status=200,
+        raw_sha256=hashlib.sha256(raw).hexdigest(),
+        params=dict(method="searchTraidingCalendar", ldMktTpCd="1", selYear="2025", selMonth="07"),
+    )
+    root = setup.path("policy_root")
+    (root / "july.html").write_bytes(raw)
+    (root / "july.json").write_text(FrozenJSON.freeze(meta).payload_json)
+    policy = _policy(setup)
+    policy.pop("full_market_scope")
+    policy.update(
+        version=CALENDAR_POLICY,
+        recovery_from="2025-07-03",
+        max_observation_lag_days=31,
+        calendars=[
+            dict(
+                raw=str(root / "july.html"),
+                source=str(root / "july.json"),
+                normalized_pin=normalize_month(raw, meta).identifier,
+            )
+        ],
+    )
+    policy_owner = FrozenJSON.freeze(policy)
+    (root / "recurring-policy.json").write_text(policy_owner.payload_json)
+    cfg = SchedulerConfig(
+        FrozenJSON.freeze(setup.document.to_dict() | dict(policy_pin=policy_owner.identifier))
+    )
+    enable(cfg)
+    trade_day = date(2025, 7, 16)
+    close = datetime.combine(date(2025, 7, 17), time(8, 5), SEOUL).astimezone(UTC)
+    assert not collection_eligible(policy, trade_day, close - timedelta(minutes=6))
+    assert collection_eligible(policy, trade_day, close)
+    assert date(2025, 7, 15).isoformat() not in backlog(cfg, close).to_dict()["due_dates"]
+    calls: list[str] = []
+    clock = Clock(close)
+    with transport(calls) as client:
+        for through in (date(2025, 7, 3), trade_day):
+            result = run_due(
+                cfg,
+                execute=True,
+                client=client,
+                clock=clock.now,
+                monotonic=lambda: clock.elapsed,
+                sleep=clock.sleep,
+                max_runs=1,
+                through=through,
+            ).to_dict()
+            assert result["results"][0]["outcome"] == "succeeded"
+    assert calls == ["2025-07-03", "2025-07-16"]
+    assert [r["day"] for r in backlog(cfg, clock.now()).to_dict()["completed"]] == calls
+
+    # A verified empty response alone permits one later attempt under the same quota.
+    retry_day = date(2025, 7, 14)
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"OutBlock_1": []})),
+        trust_env=False,
+    ) as client:
+        empty = run_due(
+            cfg,
+            execute=True,
+            client=client,
+            clock=clock.now,
+            monotonic=lambda: clock.elapsed,
+            sleep=clock.sleep,
+            max_runs=1,
+            through=retry_day,
+        ).to_dict()
+    assert empty["results"][0]["reason"] == "provider_daily_prices_not_published"
+    assert retry_day.isoformat() not in backlog(cfg, clock.now()).to_dict()["due_dates"]
+    clock.sleep(15 * 60)
+    assert retry_day.isoformat() in backlog(cfg, clock.now()).to_dict()["due_dates"]
+    if publication_transport_failure:
+        with transport(calls, fail=True) as client:
+            failed = run_due(
+                cfg,
+                execute=True,
+                client=client,
+                clock=clock.now,
+                monotonic=lambda: clock.elapsed,
+                sleep=clock.sleep,
+                max_runs=1,
+                through=retry_day,
+            ).to_dict()
+        assert failed["results"][0]["reason"] == "capture_http_or_transport_failure"
+        assert retry_day.isoformat() not in backlog(cfg, clock.now()).to_dict()["due_dates"]
+        clock.sleep(15 * 60)
+        assert retry_day.isoformat() in backlog(cfg, clock.now()).to_dict()["due_dates"]
+    with transport(calls) as client:
+        result = run_due(
+            cfg,
+            execute=True,
+            client=client,
+            clock=clock.now,
+            monotonic=lambda: clock.elapsed,
+            sleep=clock.sleep,
+            max_runs=1,
+            through=retry_day,
+        ).to_dict()
+    assert result["results"][0]["outcome"] == "succeeded"
+    assert calls[-1] == retry_day.isoformat()
+    assert retry_day.isoformat() not in backlog(cfg, clock.now()).to_dict()["due_dates"]

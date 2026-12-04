@@ -22,21 +22,29 @@ from dotenv import dotenv_values
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import fields, require, sha, utc
-from donghak_stock_vision.data.forward_capture import ForwardCapturePlan, FullMarketScope
+from donghak_stock_vision.data.forward_capture import ForwardCapturePlan
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.providers.forward_capture import capture_client
 from donghak_stock_vision.storage.forward_capture import (
+    RECURRING_ATTEMPT,
     _recurring_state,
+    empty_market_capture,
     recurring_preview,
     run_capture,
     verify_capture,
 )
 from donghak_stock_vision.storage.krx_authorization import bounded
-from donghak_stock_vision.storage.krx_recurring import POLICY
+from donghak_stock_vision.storage.krx_recurring import (
+    CALENDAR_POLICY,
+    POLICY,
+    collection_eligible,
+    collection_scope,
+    observation_lag,
+)
 from donghak_stock_vision.storage.operational_capture import ingest_capture
 from donghak_stock_vision.storage.operational_market import OperationalMarketStore
 
-ATTEMPT = "scheduler-daily"
+ATTEMPT = RECURRING_ATTEMPT
 MAX_STATE = 512 * 1024
 
 
@@ -57,10 +65,12 @@ class SchedulerConfig:
     document: FrozenJSON
 
     def __post_init__(self) -> None:
+        value = self.document.to_dict()
         d = fields(
-            self.document.to_dict(),
+            value,
             "version policy_root policy_pin capture_root operational_root runner_root "
-            "credentials_file python_executable working_directory hour minute timezone",
+            "credentials_file python_executable working_directory hour minute timezone"
+            + (" r12_forecast" if "r12_forecast" in value else ""),
         )
         require(
             d["version"] == "krx_scheduler_config_v1" and d["timezone"] == "Asia/Seoul",
@@ -87,6 +97,18 @@ class SchedulerConfig:
         require(
             paths["runner_root"] != paths["operational_root"], "separate_runner_directory_required"
         )
+        if "r12_forecast" in d:
+            forecast = fields(d["r12_forecast"], "template template_pin_file output_root")
+            for name in ("template", "template_pin_file", "output_root"):
+                _path(forecast[name])
+            output = _path(forecast["output_root"])
+            require(
+                all(
+                    not output.is_relative_to(paths[name])
+                    for name in ("runner_root", "operational_root", "capture_root", "policy_root")
+                ),
+                "forecast_requires_separate_storage",
+            )
         if d["credentials_file"] is not None:
             _path(d["credentials_file"])
         sha(d["policy_pin"])
@@ -284,16 +306,21 @@ def _state(config: SchedulerConfig) -> dict[str, Any]:
         "scheduler_capture_reference_limit",
     )
     for r in d["captures"]:
-        fields(r, "day at capture_pin plan_pin")
+        fields(r, "day at capture_pin plan_pin" + (" attempt" if "attempt" in r else ""))
         date.fromisoformat(r["day"])
         utc(r["at"])
         sha(r["capture_pin"])
         sha(r["plan_pin"])
     require(
-        len({r["day"] for r in d["captures"]}) == len(d["captures"]), "duplicate_scheduler_capture"
+        len({(r["day"], r.get("attempt", ATTEMPT)) for r in d["captures"]}) == len(d["captures"]),
+        "duplicate_scheduler_capture",
     )
     for r in d["successes"]:
-        fields(r, "day at observation_count capture_pin batch_pin origin")
+        fields(
+            r,
+            "day at observation_count capture_pin batch_pin origin"
+            + (" attempt" if "attempt" in r else ""),
+        )
         date.fromisoformat(r["day"])
         utc(r["at"])
         sha(r["capture_pin"])
@@ -303,7 +330,10 @@ def _state(config: SchedulerConfig) -> dict[str, Any]:
         "duplicate_scheduler_completion",
     )
     if d["pending"] is not None:
-        r = fields(d["pending"], "phase plan capture_pin started_at")
+        r = fields(
+            d["pending"],
+            "phase plan capture_pin started_at" + (" attempt" if "attempt" in d["pending"] else ""),
+        )
         require(r["phase"] in ("capture_pending", "ingest_pending"), "unknown_scheduler_phase")
         ForwardCapturePlan.from_dict(r["plan"])
         utc(r["started_at"])
@@ -342,18 +372,8 @@ def _policy(config: SchedulerConfig) -> dict[str, Any]:
 
 def _plan(config: SchedulerConfig, at: datetime) -> tuple[ForwardCapturePlan, dict[str, Any]]:
     policy = _policy(config)
-    scope = FullMarketScope.from_dict(policy["full_market_scope"])
-    require(
-        type(policy["max_observation_lag_days"]) is int
-        and 1 <= policy["max_observation_lag_days"] <= 7,
-        "recurring_observation_lag_invalid",
-    )
-    today = utc(at).astimezone(SEOUL).date()
-    days = [
-        day
-        for day in scope.permitted_days
-        if 1 <= (today - day).days <= policy["max_observation_lag_days"]
-    ]
+    scope = collection_scope(policy)
+    days = [day for day in scope.permitted_days if collection_eligible(policy, day, at)]
     require(bool(days), "no_eligible_completed_trading_date")
     day = max(days)  # Never choose an older missed date just because latest is a duplicate.
     return _daily_plan(policy, day), policy
@@ -361,7 +381,7 @@ def _plan(config: SchedulerConfig, at: datetime) -> tuple[ForwardCapturePlan, di
 
 def _daily_plan(policy: dict[str, Any], day: date) -> ForwardCapturePlan:
     owner = FrozenJSON.freeze(policy)
-    scope = FullMarketScope.from_dict(policy["full_market_scope"])
+    scope = collection_scope(policy)
     return ForwardCapturePlan(
         "KOSPI",
         "",
@@ -397,12 +417,13 @@ def inspect(config: SchedulerConfig, at: datetime) -> FrozenJSON:
     storage = None
     try:
         policy = _policy(config)
-        scope = FullMarketScope.from_dict(policy["full_market_scope"])
+        scope = collection_scope(policy)
         candidate, _ = _plan(config, at)
         key = _credential(config)
+        local_attempt = _recurring_state(config.path("capture_root"), candidate, at)
         assessment = recurring_preview(
             candidate,
-            ATTEMPT,
+            local_attempt["retry_attempt"] or ATTEMPT,
             config.reference,
             None,
             at,
@@ -443,7 +464,12 @@ def inspect(config: SchedulerConfig, at: datetime) -> FrozenJSON:
     )
     if not enabled["enabled"]:
         blockers.append("scheduler_disabled")
-    if scope and today not in scope.permitted_days:
+    if (
+        scope
+        and policy
+        and policy["version"] != CALENDAR_POLICY
+        and today not in scope.permitted_days
+    ):
         blockers.append("today_not_permitted_collection_day")
     return FrozenJSON.freeze(
         dict(
@@ -480,9 +506,7 @@ def inspect(config: SchedulerConfig, at: datetime) -> FrozenJSON:
                 if (today - date.fromisoformat(x)).days
                 > (
                     policy["max_observation_lag_days"]
-                    if policy
-                    and type(policy.get("max_observation_lag_days")) is int
-                    and 1 <= policy["max_observation_lag_days"] <= 7
+                    if policy and observation_lag(policy) >= 1
                     else 7
                 )
             ],
@@ -563,6 +587,7 @@ def _run_locked(
     if not control(config)["enabled"]:
         return finish("blocked", "scheduler_disabled")
     pending = state["pending"]
+    attempt = pending.get("attempt", ATTEMPT) if pending else ATTEMPT
     if pending and pending["phase"] == "capture_pending":
         plan = ForwardCapturePlan.from_dict(pending["plan"])
         return finish("blocked", "interrupted_capture_outcome_unknown")
@@ -579,18 +604,25 @@ def _run_locked(
             local = at.astimezone(SEOUL)
             d = config.document.to_dict()
             assert plan.full_market_scope is not None
-            if target_day is None and local.date() not in plan.full_market_scope.permitted_days:
+            if (
+                target_day is None
+                and not plan.full_market_scope.calendar_backed
+                and local.date() not in plan.full_market_scope.permitted_days
+            ):
                 return finish("skipped", "today_not_permitted_collection_day")
             if scheduled and (local.hour, local.minute) < (d["hour"], d["minute"]):
                 return finish("skipped", "scheduled_time_not_due")
             prior = next((r for r in state["successes"] if r["day"] == plan.day.isoformat()), None)
             if prior:
                 # Revalidate/reimport through the same pinned offline path; no HTTP.
+                attempt = prior.get("attempt", ATTEMPT)
+                attempt_fields = {"attempt": attempt} if attempt != ATTEMPT else {}
                 state["pending"] = dict(
                     phase="ingest_pending",
                     plan=plan.document.to_dict(),
                     capture_pin=prior["capture_pin"],
                     started_at=at.isoformat(),
+                    **attempt_fields,
                 )
                 _save(config, "state.json", state)
             else:
@@ -598,9 +630,14 @@ def _run_locked(
                 key = _credential(config)
                 if not key:
                     return finish("blocked", "missing_credentials")
+                attempt = (
+                    _recurring_state(config.path("capture_root"), plan, at)["retry_attempt"]
+                    or ATTEMPT
+                )
+                attempt_fields = {"attempt": attempt} if attempt != ATTEMPT else {}
                 readiness = recurring_preview(
                     plan,
-                    ATTEMPT,
+                    attempt,
                     config.reference,
                     None,
                     at,
@@ -625,6 +662,7 @@ def _run_locked(
                     plan=plan.document.to_dict(),
                     capture_pin=None,
                     started_at=at.isoformat(),
+                    **attempt_fields,
                 )
                 _save(config, "state.json", state)
 
@@ -632,7 +670,7 @@ def _run_locked(
                     return run_capture(
                         config.path("capture_root"),
                         plan,
-                        ATTEMPT,
+                        attempt,
                         active,
                         api_key=key,
                         allow_network=True,
@@ -655,19 +693,25 @@ def _run_locked(
                     plan=plan.document.to_dict(),
                     capture_pin=owner.identifier,
                     started_at=at.isoformat(),
+                    **attempt_fields,
                 )
                 _save(config, "state.json", state)
         assert plan is not None and state["pending"] is not None
         pin = state["pending"]["capture_pin"]
         stage = "ingestion"
-        owner = verify_capture(config.path("capture_root"), plan, ATTEMPT, pin)
-        if not any(r["day"] == plan.day.isoformat() for r in state["captures"]):
+        owner = verify_capture(config.path("capture_root"), plan, attempt, pin)
+        attempt_fields = {"attempt": attempt} if attempt != ATTEMPT else {}
+        if not any(
+            r["day"] == plan.day.isoformat() and r.get("attempt", ATTEMPT) == attempt
+            for r in state["captures"]
+        ):
             state["captures"].append(
                 dict(
                     day=plan.day.isoformat(),
                     at=at.isoformat(),
                     capture_pin=pin,
                     plan_pin=plan.document.identifier,
+                    **attempt_fields,
                 )
             )
             _save(config, "state.json", state)
@@ -681,13 +725,19 @@ def _run_locked(
             return finish("failed", "capture_http_or_transport_failure")
         if responses[0]["parse_error"] is not None or responses[0]["metadata"]["error"] is not None:
             state["pending"] = None
+            if (
+                plan.full_market_scope
+                and plan.full_market_scope.calendar_backed
+                and empty_market_capture(config.path("capture_root"), plan, owner)
+            ):
+                return finish("skipped", "provider_daily_prices_not_published")
             return finish("failed", "invalid_market_response")
         result = ingest_capture(
             config.path("operational_root"),
             config.path("capture_root"),
             plan,
             plan.document.identifier,
-            ATTEMPT,
+            attempt,
             pin,
             authorization=config.reference,
             authorization_policy=POLICY,
@@ -706,6 +756,7 @@ def _run_locked(
                     capture_pin=pin,
                     batch_pin=result.to_dict()["batch_pin"],
                     origin=origin,
+                    **attempt_fields,
                 )
             )
         require(len(state["successes"]) <= 366, "scheduler_completion_limit")

@@ -23,6 +23,10 @@ LABEL = "com.donghakstockvision.krx-daily"
 def plist_bytes(config: SchedulerConfig, config_path: Path) -> bytes:
     d = config.document.to_dict()
     require(config_path.is_absolute(), "absolute_scheduler_config_path_required")
+    weekdays = range(7) if "r12_forecast" in d else range(1, 6)
+    daily = [(d["hour"], d["minute"])]
+    if "r12_forecast" in d and (8, 20) not in daily:
+        daily.append((8, 20))
     return plistlib.dumps(
         dict(
             Label=LABEL,
@@ -44,7 +48,9 @@ def plist_bytes(config: SchedulerConfig, config_path: Path) -> bytes:
             KeepAlive=False,
             Disabled=True,
             StartCalendarInterval=[
-                dict(Weekday=day, Hour=d["hour"], Minute=d["minute"]) for day in range(1, 6)
+                dict(Weekday=day, Hour=hour, Minute=minute)
+                for day in weekdays
+                for hour, minute in daily
             ],
             EnvironmentVariables=dict(TZ="Asia/Seoul", PYTHONUNBUFFERED="1"),
             StandardOutPath=str(config.path("runner_root") / "launchd.stdout.log"),

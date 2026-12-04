@@ -65,6 +65,9 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--direction-publication", type=Path)
     result.add_argument("--direction-publication-sha256")
+    result.add_argument(
+        "--r12-publication-root", type=Path, help="private R12 journal publication directory"
+    )
     result.add_argument("--direction-read-token-env")
     result.add_argument("--direction-only", action="store_true")
     result.add_argument("--ai-management-root", type=Path)
@@ -86,6 +89,7 @@ def main(argv: list[str] | None = None) -> None:
             args.direction_publication,
             args.direction_publication_sha256,
             args.direction_read_token_env,
+            args.r12_publication_root,
             args.direction_only,
         )
     ):
@@ -104,7 +108,9 @@ def main(argv: list[str] | None = None) -> None:
 
         try:
             direction_reader = DirectionPublication(
-                args.direction_publication, args.direction_publication_sha256
+                args.direction_publication,
+                args.direction_publication_sha256,
+                r12_root=args.r12_publication_root,
             )
             direction_authorize = ScopedBearerAuthority(
                 [

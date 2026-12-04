@@ -1,12 +1,14 @@
 """Contract-separated diagnostics; no model ranking or performance approval."""
 
+from datetime import datetime
 from itertools import combinations
 from typing import Any
 
 from donghak_stock_vision.backtest.validation import require
-from donghak_stock_vision.data.direction_shadow import contract
-from donghak_stock_vision.data.learning import digest
+from donghak_stock_vision.data.direction_shadow import R12, contract
+from donghak_stock_vision.data.learning import digest, timestamp
 from donghak_stock_vision.models.diagnostics import metrics
+from donghak_stock_vision.models.direction_forecast import maturity_status, public_evidence
 from donghak_stock_vision.models.evaluation_evidence import calendar_evidence
 from donghak_stock_vision.models.linear import sigmoid
 
@@ -28,6 +30,13 @@ METRICS = (
 def measure(labels: list[int], scores: list[float]) -> dict[str, Any]:
     result = metrics(labels, scores)
     return {key: result[key] for key in METRICS} | dict(confusion_matrix=result["confusion_matrix"])
+
+
+def r12_evaluation_policy_id(horizon: int) -> str:
+    return digest(
+        contract(horizon)["evaluation"]
+        | dict(forecast_version=R12, purge_from="input_trading_date")
+    )
 
 
 def summarize(
@@ -53,7 +62,10 @@ def summarize(
         "featureVersion",
     )
     require(
-        len({tuple(i[k] for k in keys[:1] + keys[2:5]) for i in identities}) == len(identities),
+        len(
+            {tuple(i[k] for k in (*keys[:1], *keys[2:5], "evaluationPolicyId")) for i in identities}
+        )
+        == len(identities),
         "direction_duplicate_model_population",
     )
     require(
@@ -62,11 +74,7 @@ def summarize(
     )
     groups = []
     for identity in identities:
-        ps = [
-            p
-            for p in predictions
-            if all(p[k] == identity[k] for k in ("modelId", "horizon", "mode", "sourceQuality"))
-        ]
+        ps = [p for p in predictions if all(p[k] == identity[k] for k in keys)]
         evaluated = [p for p in ps if p["state"] == "evaluated"]
         distinct: dict[tuple[Any, ...], dict[str, Any]] = {}
         for p in evaluated:
@@ -81,6 +89,7 @@ def summarize(
                             "actualLabel",
                             "inputCohort",
                             "r5Evidence",
+                            "r12Evidence",
                         )
                     ),
                     "direction_conflicting_duplicate_population",
@@ -97,7 +106,7 @@ def summarize(
             [
                 dict(
                     ticker=p["ticker"],
-                    day=p["targetTradingDate"],
+                    day=p["inputTradingDate"] if "r12Evidence" in p else p["targetTradingDate"],
                     end=p["outcomeSessions"][-1],
                     label=p["actualLabel"],
                 )
@@ -173,6 +182,10 @@ def summarize(
             a["modelId"] == b["modelId"]
             or a["horizon"] != b["horizon"]
             or a["predictionType"] != b["predictionType"]
+            or (
+                (a["evaluationPolicyId"] == r12_evaluation_policy_id(a["horizon"]))
+                != (b["evaluationPolicyId"] == r12_evaluation_policy_id(b["horizon"]))
+            )
         ):
             continue
         same = all(
@@ -192,6 +205,7 @@ def summarize(
                 and p["horizon"] == m["horizon"]
                 and p["mode"] == m["mode"]
                 and p["sourceQuality"] == m["sourceQuality"]
+                and p["evaluationPolicyId"] == m["evaluationPolicyId"]
                 and p["state"] == "evaluated"
             }
 
@@ -227,7 +241,9 @@ def summarize(
 
 
 def retained_evidence(p: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]:
-    future = outcome.get("future")
+    future = (
+        outcome.get("future") if outcome.get("reason") != "nontrading_outcome_session" else None
+    )
     base, target = (future["bars"][i]["close"] for i in (0, -1)) if future else (None, None)
     return dict(
         baseTradingDate=p["base_session"],
@@ -242,10 +258,14 @@ def retained_evidence(p: dict[str, Any], outcome: dict[str, Any]) -> dict[str, A
     )
 
 
-def publication(reg: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
-    latest = {
-        e["payload"]["prediction_id"]: e["payload"] for e in entries if e["kind"] == "outcome"
-    }
+def publication(
+    reg: dict[str, Any],
+    entries: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+    statuses: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    latest = {e["payload"]["prediction_id"]: e for e in entries if e["kind"] == "outcome"}
     predictions = []
     cohorts: dict[str, int] = {}
     for e in entries:
@@ -253,7 +273,16 @@ def publication(reg: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str,
             continue
         p = e["payload"]
         cohort = cohorts.setdefault(p["input_source_pin"], len(cohorts))
-        o = latest.get(p["prediction_id"], {})
+        outcome_event = latest.get(p["prediction_id"])
+        o = outcome_event["payload"] if outcome_event else {}
+        r12 = {}
+        if p.get("forecast_version") == R12:
+            state = (statuses or {}).get(p["prediction_id"]) or maturity_status(
+                p,
+                o,
+                now or timestamp(p["generated_at"]),
+            )
+            r12 = dict(r12Evidence=public_evidence(p, e, outcome_event, state))
         predictions.append(
             dict(
                 predictionId=p["prediction_id"],
@@ -270,7 +299,9 @@ def publication(reg: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str,
                 conditioningDirection=None,
                 featureVersion=p["feature_version"],
                 labelContract=p["contract"]["version"],
-                evaluationPolicyId=digest(p["contract"]["evaluation"]),
+                evaluationPolicyId=r12_evaluation_policy_id(p["horizon"])
+                if r12
+                else digest(p["contract"]["evaluation"]),
                 score=p["score"],
                 baselineScore=p["baseline_score"],
                 calibratedProbability=None,
@@ -282,6 +313,7 @@ def publication(reg: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str,
                 sourceQuality=p["source_kind"],
             )
             | (dict(r5Evidence=retained_evidence(p, o)) if "lineage" in p["model"] else {})
+            | r12
         )
     ids = []
     for h, m in reg["models"].items():
@@ -298,7 +330,9 @@ def publication(reg: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str,
                     predictionType="future_close_direction",
                     featureVersion="causal_daily_closed_observed_periods_v2",
                     labelContract=contract(int(h))["version"],
-                    evaluationPolicyId=digest(contract(int(h))["evaluation"]),
+                    evaluationPolicyId=r12_evaluation_policy_id(int(h))
+                    if reg.get("version") == R12
+                    else digest(contract(int(h))["evaluation"]),
                 )
             )
     return summarize(

@@ -3,23 +3,33 @@
 No DB schema, permission authority or alternate HTTP implementation lives here.
 """
 
+import calendar
 import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import fields, require, sha, utc
-from donghak_stock_vision.data.forward_capture import ForwardCapturePlan, FullMarketScope
+from donghak_stock_vision.data.forward_capture import ForwardCapturePlan
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.providers.base import ProviderError
 from donghak_stock_vision.storage.forward_capture import DB as CAPTURE_DB
-from donghak_stock_vision.storage.forward_capture import _recurring_state, recurring_preview
-from donghak_stock_vision.storage.krx_recurring import POLICY
+from donghak_stock_vision.storage.forward_capture import (
+    _recurring_state,
+    recurring_preview,
+)
+from donghak_stock_vision.storage.krx_recurring import (
+    CALENDAR_POLICY,
+    POLICY,
+    collection_eligible,
+    collection_scope,
+    observation_lag,
+)
 from donghak_stock_vision.storage.krx_scheduler import (
     ATTEMPT,
     SchedulerConfig,
@@ -75,7 +85,7 @@ def _records(config: SchedulerConfig) -> list[dict[str, Any]]:
                 origin=r["origin"],
                 plan=plan.document.to_dict(),
                 plan_pin=plan.document.identifier,
-                attempt=ATTEMPT,
+                attempt=r.get("attempt", ATTEMPT),
                 capture_pin=r["capture_pin"],
                 batch_pin=r["batch_pin"],
                 authorization=config.reference.to_dict(),
@@ -209,10 +219,18 @@ def register_completion(
 def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
     """Read-only; policy dates and verified original stored sources reconstruct gaps."""
     policy, state = _policy(config), _state(config)
-    scope = FullMarketScope.from_dict(policy["full_market_scope"])
-    lag = policy["max_observation_lag_days"]
-    require(type(lag) is int and 1 <= lag <= 7, "recurring_observation_lag_invalid")
+    scope = collection_scope(policy)
+    lag = observation_lag(policy)
     today = utc(at).astimezone(SEOUL).date()
+    last_session = scope.permitted_days[-1]
+    calendar_through = (
+        min(
+            (scope.valid_until.astimezone(SEOUL).date() - timedelta(days=1)),
+            last_session.replace(day=calendar.monthrange(last_session.year, last_session.month)[1]),
+        )
+        if scope.calendar_backed
+        else None
+    )
     completed = sorted((_verify(config, r) for r in _records(config)), key=lambda r: r["day"])
     known = {r["day"] for r in completed}
     # Existing observations block a new request even when local capture history is lost.
@@ -247,25 +265,31 @@ def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
         if day.isoformat() in known:
             continue
         age = (today - day).days
-        if age <= 0:
-            future.append(day.isoformat())
-        elif age > lag:
+        if age > lag:
             expired.append(day.isoformat())
+        elif not collection_eligible(policy, day, at):
+            future.append(day.isoformat())
         else:
             local = _recurring_state(config.path("capture_root"), _daily_plan(policy, day), at)
-            if local["duplicate"]:
+            if local["duplicate"] and not local["retry_attempt"]:
                 reserved.append(day.isoformat())
             elif day.isoformat() in stored:
                 unverified_stored.append(day.isoformat())
             else:
                 due.append(day.isoformat())
+    if policy["version"] == CALENDAR_POLICY:
+        # Collect the newest eligible session first so a recovery backlog cannot
+        # consume the next forecast window.
+        due.reverse()
     readiness = None
     if due:
         try:
             key = _credential(config)
+            candidate = _daily_plan(policy, datetime.fromisoformat(due[0]).date())
+            recheck = _recurring_state(config.path("capture_root"), candidate, at)["retry_attempt"]
             readiness = recurring_preview(
-                _daily_plan(policy, datetime.fromisoformat(due[0]).date()),
-                ATTEMPT,
+                candidate,
+                recheck or ATTEMPT,
                 config.reference,
                 None,
                 at,
@@ -302,7 +326,7 @@ def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
             capture_ledger_missing_with_stored_sources=ledger_missing,
             not_yet_eligible_dates=future,
             missing_dates=sorted(due + expired + reserved + unverified_stored),
-            oldest_due_date=due[0] if due else None,
+            oldest_due_date=min(due, default=None),
             pending_phase=state["pending"]["phase"] if state["pending"] else None,
             local_request_budget=(
                 dict(
@@ -315,6 +339,14 @@ def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
                 else None
             ),
             latest_persisted_trading_date=storage["latest_trading_date"],
+            **(
+                dict(
+                    calendar_through=calendar_through.isoformat(),
+                    calendar_coverage_missing=today > calendar_through,
+                )
+                if calendar_through is not None
+                else {}
+            ),
             stored_observations=storage["observation_count"],
             storage_capacity_ready=(
                 storage["disk_usage"]["free_space_requirement_met"]
@@ -337,6 +369,7 @@ def run_due(
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    through: date | None = None,
 ) -> FrozenJSON:
     require(
         type(max_runs) is int
@@ -346,6 +379,7 @@ def run_due(
         "bounded_backlog_run_limits_required",
     )
     if not execute:
+        require(through is None, "backlog_through_requires_execution")
         return backlog(config, clock())
     with _lock(config, ".run.lock"):
         start, started = monotonic(), utc(clock())
@@ -383,8 +417,17 @@ def run_due(
                     if not view["storage_capacity_ready"]:
                         reason = "storage_capacity_limit"
                         break
-                    if not view["due_dates"]:
-                        reason = "no_due_dates"
+                    due = [
+                        date.fromisoformat(day)
+                        for day in view["due_dates"]
+                        if through is None or day <= through.isoformat()
+                    ]
+                    if not due:
+                        reason = (
+                            "calendar_coverage_missing"
+                            if view.get("calendar_coverage_missing")
+                            else "no_due_dates"
+                        )
                         break
                     if len(view["completed"]) >= 366 or len(state["captures"]) >= 366:
                         reason = "completion_capacity_limit"
@@ -405,7 +448,7 @@ def run_due(
                         clock=clock,
                         monotonic=monotonic,
                         sleep=sleep,
-                        target_day=datetime.fromisoformat(view["oldest_due_date"]).date(),
+                        target_day=due[0],
                     )
                 value = result.to_dict()
                 results.append(value)

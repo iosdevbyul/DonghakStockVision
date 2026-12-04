@@ -7,7 +7,16 @@ from typing import Any
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import fields, require, sha
-from donghak_stock_vision.data.direction_shadow import VERSION, contract, event, identifier
+from donghak_stock_vision.data.direction_shadow import (
+    R12,
+    R12_REQUEST,
+    VERSION,
+    contract,
+    entry_deadline,
+    event,
+    forecast_slot,
+    identifier,
+)
 from donghak_stock_vision.data.learning import Sample, digest, timestamp
 from donghak_stock_vision.data.research_calendar import ResearchCalendarPolicy
 from donghak_stock_vision.data.research_split import ResearchDateRange
@@ -23,6 +32,8 @@ from donghak_stock_vision.storage import direction_ensemble
 from donghak_stock_vision.storage.analysis import ReadOnlyAnalysisStore
 from donghak_stock_vision.storage.autonomous_research import DB, context, terminals
 from donghak_stock_vision.storage.krx_backfill import read_pin
+from donghak_stock_vision.storage.operational_market import DB as OPERATIONAL_DB
+from donghak_stock_vision.storage.operational_market import OperationalMarketStore
 from donghak_stock_vision.storage.real_market_dataset import (
     _Panel,
     _protocol,
@@ -221,7 +232,11 @@ def register(request: dict[str, Any], *, at: datetime | None = None) -> FrozenJS
     fields(request, "version models tickers source_kind")
     require(
         request["version"]
-        in ("direction_shadow_registration_request_v3", "direction_shadow_registration_request_v4")
+        in (
+            "direction_shadow_registration_request_v3",
+            "direction_shadow_registration_request_v4",
+            R12_REQUEST,
+        )
         and request["source_kind"] in ("local_provider_capture", "offline_fixture"),
         "direction_registration_version",
     )
@@ -233,9 +248,11 @@ def register(request: dict[str, Any], *, at: datetime | None = None) -> FrozenJS
     for ticker in request["tickers"]:
         validate_ticker(ticker)
     now = _at(at)
+    prospective = request["version"] == R12_REQUEST
+    horizons = {"1", "5"} if prospective else {"1", "5", "20"}
     ensembles = request["version"] == "direction_shadow_registration_request_v4"
     require(
-        type(request["models"]) is list and len(request["models"]) == 3,
+        type(request["models"]) is list and len(request["models"]) == len(horizons),
         "direction_all_horizons_required",
     )
     models = {}
@@ -244,17 +261,26 @@ def register(request: dict[str, Any], *, at: datetime | None = None) -> FrozenJS
         m = _registration_model(
             ref, now, ensembles=ensembles, load_checkpoint=True, context_cache=cache
         )
+        if prospective:
+            require(
+                "lineage" in m,
+                "direction_r12_retained_model_required",
+            )
         h = str(m["config"]["goal"]["horizon"])
         require(h not in models, "direction_duplicate_horizon")
         models[h] = m
-    require(set(models) == {"1", "5", "20"}, "direction_all_horizons_required")
+    require(set(models) == horizons, "direction_all_horizons_required")
     if ensembles:
         ensemble_pin_name(models)
     return FrozenJSON.freeze(
         dict(
-            version="direction_shadow_registration_v4"
-            if ensembles
-            else "direction_shadow_registration_v3",
+            version=R12
+            if prospective
+            else (
+                "direction_shadow_registration_v4"
+                if ensembles
+                else "direction_shadow_registration_v3"
+            ),
             registered_at=now.isoformat(),
             models=models,
             tickers=request["tickers"],
@@ -273,17 +299,18 @@ def registration(path: Path, pin_file: Path) -> FrozenJSON:
     require(
         value.identifier == read_pin(pin_file)
         and d["version"]
-        in ("direction_shadow_registration_v3", "direction_shadow_registration_v4"),
+        in ("direction_shadow_registration_v3", "direction_shadow_registration_v4", R12),
         "direction_registration_pin",
     )
+    horizons = {"1", "5"} if d["version"] == R12 else {"1", "5", "20"}
     require(
         all(
             d[k] is False for k in ("pit_qualified", "performance_approved", "execution_authorized")
         )
-        and d["contracts"] == {h: contract(int(h)) for h in ("1", "5", "20")},
+        and d["contracts"] == {h: contract(int(h)) for h in horizons},
         "direction_registration_contract",
     )
-    require(set(d["models"]) == {"1", "5", "20"}, "direction_all_horizons_required")
+    require(set(d["models"]) == horizons, "direction_all_horizons_required")
     ensembles = d["version"] == "direction_shadow_registration_v4"
     if ensembles:
         require(pin_file.name == ensemble_pin_name(d["models"]), "direction_ensemble_pin_name")
@@ -291,6 +318,7 @@ def registration(path: Path, pin_file: Path) -> FrozenJSON:
     for h, m in d["models"].items():
         require(
             h == str(m["config"]["goal"]["horizon"])
+            and (d["version"] != R12 or "lineage" in m)
             and _registration_model(
                 m["reference"],
                 timestamp(d["registered_at"]),
@@ -315,6 +343,15 @@ def _request(d: dict[str, Any], reg: dict[str, Any]) -> None:
         and d["mode"] in ("research_forward_candidate", "historical_replay"),
         "direction_request_version",
     )
+    if reg.get("version") == R12:
+        require(d["mode"] == "research_forward_candidate", "direction_r12_replay_forbidden")
+        require(
+            all(
+                m["lineage"]["exposed_through"] < d["input_trading_date"]
+                for m in reg["models"].values()
+            ),
+            "direction_r12_development_overlap",
+        )
     _, access = _protocol(d)
     start = date.fromisoformat(d["context_window"]["start"])
     end = date.fromisoformat(d["input_trading_date"])
@@ -420,7 +457,7 @@ def _inputs(
         and proof["raw_bytes"] + len(proofs) * 2 * 1024**2 <= 256 * 1024**2,
         "direction_source_bound",
     )
-    _, _, calendar = _schedule(d, 20)
+    _, _, calendar = _schedule(d, max(map(int, reg["models"])))
     for bars in rows.values():
         bars.sort(key=lambda b: b.trading_date)
         require(len({b.trading_date for b in bars}) == len(bars), "direction_duplicate_input")
@@ -430,7 +467,7 @@ def _inputs(
             if state == "session" and d["context_window"]["start"] <= day <= d["input_trading_date"]
         )
         require(
-            [b.trading_date.isoformat() for b in bars] == expected,
+            reg["version"] == R12 or [b.trading_date.isoformat() for b in bars] == expected,
             "direction_missing_input_session",
         )
         require(all(b.collected_at <= at for b in bars), "direction_future_input")
@@ -485,6 +522,52 @@ def _score(
     )[0]
 
 
+def _r12_ticker_features(
+    d: dict[str, Any], rows: dict[str, list[DailyBar]], now: datetime
+) -> tuple[dict[str, tuple[float, ...]], dict[str, str]]:
+    _, _, calendar = _schedule(d, 5)
+    expected = sorted(
+        day
+        for day, state in calendar.items()
+        if state == "session" and d["context_window"]["start"] <= day <= d["input_trading_date"]
+    )
+    eligible = {}
+    excluded = {}
+    for ticker, bars in rows.items():
+        if [b.trading_date.isoformat() for b in bars] != expected:
+            excluded[ticker] = "direction_missing_input_session"
+            continue
+        try:
+            eligible[ticker] = _feature(d, bars, now)
+        except ValueError as error:
+            excluded[ticker] = str(error)
+    return eligible, excluded
+
+
+def _r12_clock(d: dict[str, Any], now: datetime) -> None:
+    calendar, _ = _calendar(d, maximum_months=6)
+    anchor = d["input_trading_date"]
+    require(calendar.get(anchor) == "session", "direction_input_session_unverified")
+    entry = min(
+        (day for day, state in calendar.items() if day > anchor and state == "session"),
+        default=None,
+    )
+    require(entry is not None, "direction_calendar_horizon_missing")
+    assert entry is not None
+    require(now < entry_deadline(entry), "direction_r12_entry_cutoff_passed")
+    closed = [
+        day for day, state in calendar.items() if state == "session" and _session_ready(day) <= now
+    ]
+    require(
+        bool(closed) and max(closed) == anchor,
+        "direction_r12_latest_closed_session_required",
+    )
+
+
+def _session_ready(day: str) -> datetime:
+    return datetime.combine(date.fromisoformat(day), time(16), SEOUL).astimezone(UTC)
+
+
 def _cutoff(first: str) -> datetime:
     return datetime.combine(date.fromisoformat(first), time(), SEOUL)
 
@@ -497,6 +580,16 @@ def preflight(d: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any
     _request(d, reg)
     require(now >= timestamp(reg["registered_at"]), "direction_before_registration")
     horizons = {}
+    prospective = reg["version"] == R12
+    source_issue = None
+    eligible: dict[str, tuple[float, ...]] = {}
+    excluded: dict[str, str] = {}
+    available_at = None
+    if prospective:
+        try:
+            _r12_clock(d, now)
+        except ValueError as error:
+            source_issue = str(error)
     for h, model in reg["models"].items():
         checks: dict[str, Any] = dict(
             experiment_id=model["experiment_id"],
@@ -513,7 +606,7 @@ def preflight(d: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any
         except ValueError as error:
             reasons.append(str(error))
             continue
-        cutoff = _cutoff(future[0])
+        cutoff = entry_deadline(base) if prospective else _cutoff(future[0])
         checks.update(base_session=base, target_session=future[-1], cutoff=cutoff.isoformat())
         if now >= cutoff:
             reasons.append("direction_deadline_passed")
@@ -522,14 +615,21 @@ def preflight(d: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any
     ready = (
         reg["source_kind"] == "local_provider_capture" and d["mode"] == "research_forward_candidate"
     )
-    source_issue = None
+    source_checked = (
+        ready and source_issue is None and not any(v["blocked_by"] for v in horizons.values())
+    )
     if not ready:
         source_issue = "direction_not_real_forward_request"
-    elif not any(v["blocked_by"] for v in horizons.values()):
+    elif source_checked:
         try:
             rows, _ = _inputs(d, reg, now)
-            for bars in rows.values():
-                _feature(d, bars, now)
+            if prospective:
+                eligible, excluded = _r12_ticker_features(d, rows, now)
+                require(bool(eligible), "direction_r12_no_eligible_ticker")
+                available_at = max(b.collected_at for t in eligible for b in rows[t]).isoformat()
+            else:
+                for bars in rows.values():
+                    _feature(d, bars, now)
         except ValueError as error:
             source_issue = str(error)
     return dict(
@@ -538,13 +638,49 @@ def preflight(d: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any
         checked_at=now.isoformat(),
         horizons=horizons,
         source_issue=source_issue,
-        source_checked=ready and not any(v["blocked_by"] for v in horizons.values()),
+        source_checked=source_checked,
         status="BLOCKED"
         if source_issue or any(v["blocked_by"] for v in horizons.values())
         else "READY",
         pit_qualified=False,
         performance_approved=False,
         execution_authorized=False,
+    ) | (
+        dict(
+            eligible_tickers=sorted(eligible),
+            excluded_tickers=excluded,
+            data_available_at=available_at,
+        )
+        if prospective
+        else {}
+    )
+
+
+def _r12_public_source(d: dict[str, Any], now: datetime) -> dict[str, Any]:
+    value = preflight(d, at=now)
+    root = Path(d["operational"]["root"])
+    pin = d["operational"]["pin"]
+    _quiescent(root / OPERATIONAL_DB, pin)
+    with closing(OperationalMarketStore(root)) as store:
+        session, receipt = store.connection.execute(
+            "SELECT MAX(source_date),MAX(collected_at) FROM raw_capture_receipts "
+            "WHERE provider='krx' AND scope='@krx_market:KOSPI' AND collected_at<=?",
+            (now.isoformat(),),
+        ).fetchone()
+    _quiescent(root / OPERATIONAL_DB, pin)
+    reasons = [reason for h in value["horizons"].values() for reason in h["blocked_by"]]
+    if value["source_issue"]:
+        reasons.append(value["source_issue"])
+    # The source date and receipt are a pinned archive readout. Price use still
+    # requires verified original captures and exact calendar coverage.
+    return dict(
+        checkedAt=value["checked_at"],
+        sourceTradeDate=session,
+        lastReceiptAt=receipt,
+        sourceArchivePin=pin,
+        readiness=value["status"],
+        blockers=sorted(set(reasons)),
+        eligibleTickers=value["eligible_tickers"],
     )
 
 
@@ -590,6 +726,7 @@ def record(
     pins: Path,
     *,
     at: datetime | None = None,
+    tickers: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     now = _at(at)
     reg = registration(Path(d["registration"]), Path(d["registration_pin_file"]))
@@ -598,32 +735,64 @@ def record(
     _write_paths(d, r, journal, intents, pins)
     require(now >= timestamp(r["registered_at"]), "direction_before_registration")
     require(resource_reason(journal.parent, probe()) is None, "direction_resources_unavailable")
-    for h in r["models"]:
-        base, future, _ = _schedule(d, int(h))
-        cutoff = _cutoff(future[0])
-        keys = [
-            identifier(
-                "prediction",
-                identifier(
-                    "slot",
-                    dict(
-                        registration=reg.identifier,
-                        ticker=t,
-                        horizon=int(h),
-                        input=d["input_trading_date"],
-                        model=r["models"][h]["experiment_id"],
-                    ),
-                ),
-            )
-            for t in r["tickers"]
-        ]
-        prior = _entries(journal, head, reg)
-        if not all(any(e["event_id"] == key for e in prior) for key in keys):
-            require(d["mode"] == "historical_replay" or now < cutoff, "direction_deadline_passed")
-    if _entries(journal, head, reg):
+    prospective = r["version"] == R12
+    selected_tickers = tuple(r["tickers"]) if tickers is None else tickers
+    require(
+        tickers is None
+        or (
+            prospective
+            and bool(tickers)
+            and tuple(sorted(set(tickers))) == tickers
+            and set(tickers) <= set(r["tickers"])
+        ),
+        "direction_r12_ticker_scope",
+    )
+    entries = _entries(journal, head, reg)
+    if prospective:
+        require(
+            r["source_kind"] == "local_provider_capture" or at is not None,
+            "direction_r12_fixture_record_forbidden",
+        )
+        if entries:
+            verify(d, journal, head)
+        # The open cohort may be retried after a partial write; completed slots
+        # remain idempotent even after their entry cutoff.
+        complete = {
+            (e["payload"]["ticker"], e["payload"]["horizon"])
+            for e in entries
+            if e["kind"] == "prediction"
+            and e["payload"]["input_trading_date"] == d["input_trading_date"]
+        }
+        expected_slots = {(t, int(h)) for t in selected_tickers for h in r["models"]}
+        if expected_slots <= complete:
+            return dict(new_predictions=0, duplicates=len(expected_slots), head_pin=head)
+        _r12_clock(d, now)
+    existing = {e["event_id"] for e in entries if e["kind"] == "prediction"}
+
+    def slot(ticker: str, h: str) -> str:
+        model = r["models"][h]
+        return forecast_slot(
+            reg.identifier,
+            ticker,
+            int(h),
+            d["input_trading_date"],
+            model["sha256"] if prospective else model["experiment_id"],
+            prospective=prospective,
+        )
+
+    if not prospective and d["mode"] != "historical_replay":
+        for h in r["models"]:
+            _, future, _ = _schedule(d, int(h))
+            if any(identifier("prediction", slot(t, h)) not in existing for t in r["tickers"]):
+                require(now < _cutoff(future[0]), "direction_deadline_passed")
+    if entries and not prospective:
         verify(d, journal, head)
     rows, proof = _inputs(d, r, now)
-    entries = _entries(journal, head, reg)
+    eligible, excluded = _r12_ticker_features(d, rows, now) if prospective else ({}, {})
+    if prospective:
+        eligible = {t: eligible[t] for t in selected_tickers if t in eligible}
+        excluded = {t: excluded[t] for t in selected_tickers if t in excluded}
+        require(bool(eligible), "direction_r12_no_eligible_ticker")
     new = 0
     duplicates = 0
     with lock(journal.parent, ".direction-record.lock"):
@@ -635,22 +804,13 @@ def record(
                 m["fit_end"] < d["input_trading_date"] and timestamp(m["created_at"]) <= now,
                 "direction_model_future_fit",
             )
-            for ticker in r["tickers"]:
-                slot = identifier(
-                    "slot",
-                    dict(
-                        registration=reg.identifier,
-                        ticker=ticker,
-                        horizon=int(h),
-                        input=d["input_trading_date"],
-                        model=m["experiment_id"],
-                    ),
-                )
-                key = identifier("prediction", slot)
-                if any(e["event_id"] == key for e in entries):
+            for ticker in eligible if prospective else r["tickers"]:
+                slot_id = slot(ticker, h)
+                key = identifier("prediction", slot_id)
+                if key in existing:
                     duplicates += 1
                     continue
-                values = _feature(d, rows[ticker], now)
+                values = eligible[ticker] if prospective else _feature(d, rows[ticker], now)
                 source = dict(
                     bars=[b.to_dict() for b in rows[ticker]],
                     proof=proof,
@@ -665,12 +825,13 @@ def record(
                 score = _score(m, ticker, d["input_trading_date"], values, now)
                 recorded_at = _at(at)
                 require(
-                    d["mode"] == "historical_replay" or recorded_at < _cutoff(future[0]),
+                    d["mode"] == "historical_replay"
+                    or recorded_at < (entry_deadline(base) if prospective else _cutoff(future[0])),
                     "direction_deadline_passed",
                 )
                 payload = dict(
                     prediction_id=key,
-                    slot_id=slot,
+                    slot_id=slot_id,
                     registration_id=reg.identifier,
                     ticker=ticker,
                     horizon=int(h),
@@ -680,11 +841,7 @@ def record(
                     calendar_pin=_calendar_pin(d, int(h)),
                     base_session=base,
                     outcome_sessions=future,
-                    outcome_not_before=datetime.combine(
-                        date.fromisoformat(future[-1]), time(16), SEOUL
-                    )
-                    .astimezone(UTC)
-                    .isoformat(),
+                    outcome_not_before=_session_ready(future[-1]).isoformat(),
                     generated_at=recorded_at.isoformat(),
                     model=m,
                     features=list(values),
@@ -700,6 +857,8 @@ def record(
                     actual_outcome=None,
                     baseline_score=m["baseline"],
                 )
+                if prospective:
+                    payload["forecast_version"] = R12
                 result = _persist(
                     journal,
                     head,
@@ -710,7 +869,11 @@ def record(
                 ).to_dict()
                 head = result["head_pin"]
                 new += 1
-        return dict(new_predictions=new, duplicates=duplicates, head_pin=head)
+        return dict(new_predictions=new, duplicates=duplicates, head_pin=head) | (
+            dict(eligible_tickers=sorted(eligible), excluded_tickers=excluded)
+            if prospective
+            else {}
+        )
 
 
 def _future(
@@ -734,6 +897,8 @@ def _future(
         "outcome_sessions"
     ]:
         return None
+    if r["version"] == R12 and any(b.collected_at > at for b in selected):
+        return None
     require(all(b.collected_at <= at for b in selected), "direction_future_result_clock")
     return dict(
         bars=[b.to_dict() for b in selected],
@@ -747,6 +912,13 @@ def _label(future: dict[str, Any]) -> int | None:
     rows = [DailyBar.from_dict(b) for b in future["bars"]]
     base, last = rows[0].close, rows[-1].close
     return direction_label(base, last)
+
+
+def _outcome_result(r: dict[str, Any], future: dict[str, Any]) -> tuple[int | None, str]:
+    if r["version"] == R12 and any(b["volume"] == 0 for b in future["bars"]):
+        return None, "nontrading_outcome_session"
+    label = _label(future)
+    return label, "neutral_cost_band" if label is None else "verified_original_outcome"
 
 
 def verify(d: dict[str, Any], journal: Path, head: str) -> tuple[FrozenJSON, list[dict[str, Any]]]:
@@ -783,10 +955,7 @@ def _validate_entries(d: dict[str, Any], reg: FrozenJSON, entries: list[dict[str
             _request(original, r)
             base, future, _ = _schedule(original, p["horizon"])
             require(
-                p["outcome_not_before"]
-                == datetime.combine(date.fromisoformat(future[-1]), time(16), SEOUL)
-                .astimezone(UTC)
-                .isoformat(),
+                p["outcome_not_before"] == _session_ready(future[-1]).isoformat(),
                 "direction_outcome_guard_changed",
             )
             protected = r["models"][str(p["horizon"])]["protected"]
@@ -800,7 +969,8 @@ def _validate_entries(d: dict[str, Any], reg: FrozenJSON, entries: list[dict[str
                 and future == p["outcome_sessions"]
                 and p["model"] == r["models"][str(p["horizon"])]
                 and p["ticker"] in r["tickers"]
-                and p["source_kind"] == r["source_kind"],
+                and p["source_kind"] == r["source_kind"]
+                and p.get("forecast_version") == (R12 if r["version"] == R12 else None),
                 "direction_original_binding",
             )
             generated = timestamp(p["generated_at"])
@@ -814,7 +984,14 @@ def _validate_entries(d: dict[str, Any], reg: FrozenJSON, entries: list[dict[str
             source = dict(
                 bars=[b.to_dict() for b in rows[p["ticker"]]], proof=proof, reference=reference
             )
-            values = _feature(original, rows[p["ticker"]], generated)
+            if r["version"] == R12:
+                require(p["mode"] == original["mode"], "direction_r12_mode_changed")
+                _r12_clock(original, generated)
+                eligible, _ = _r12_ticker_features(original, rows, generated)
+                require(p["ticker"] in eligible, "direction_r12_ticker_not_eligible")
+                values = eligible[p["ticker"]]
+            else:
+                values = _feature(original, rows[p["ticker"]], generated)
             require(
                 source == p["input_source"]
                 and list(values) == p["features"]
@@ -852,17 +1029,16 @@ def _validate_entries(d: dict[str, Any], reg: FrozenJSON, entries: list[dict[str
             replay = d | dict(operational=d["operational"] | dict(evidence=p["future"]["evidence"]))
             actual = _future(replay, r, original, timestamp(p["checked_at"]))
             if actual is not None:
-                label = _label(actual)
+                label, reason = _outcome_result(r, actual)
                 require(
                     p["state"] == ("evaluated" if label is not None else "unavailable")
+                    and (r["version"] != R12 or p["reason"] == reason)
                     and p["correct"]
                     == ((int(original["score"] >= 0.5) == label) if label is not None else None),
                     "direction_outcome_consistency",
                 )
             require(
-                actual == p["future"] and _label(actual) == p["actual_label"]
-                if actual is not None
-                else False,
+                actual is not None and actual == p["future"] and label == p["actual_label"],
                 "direction_outcome_replay_failed",
             )
 
@@ -880,7 +1056,26 @@ def resolve(
     reg, entries = verify(d, journal, head)
     r = reg.to_dict()
     _write_paths(d, r, journal, intents, pins)
+    if r["version"] == R12:
+        with lock(journal.parent, ".direction-record.lock"):
+            require(_entries(journal, head, reg) == entries, "direction_concurrent_change")
+            return _resolve_entries(d, r, entries, journal, head, intents, pins, now)
+    return _resolve_entries(d, r, entries, journal, head, intents, pins, now)
+
+
+def _resolve_entries(
+    d: dict[str, Any],
+    r: dict[str, Any],
+    entries: list[dict[str, Any]],
+    journal: Path,
+    head: str,
+    intents: Path,
+    pins: Path,
+    now: datetime,
+) -> dict[str, Any]:
     resolved = 0
+    neutral = 0
+    ineligible = 0
     pending = 0
     terminal = {
         e["payload"]["prediction_id"]
@@ -894,16 +1089,17 @@ def resolve(
         future = None
         if now >= timestamp(p["outcome_not_before"]):
             future = _future(d, r, p, now)
-        label = _label(future) if future else None
+        if r["version"] == R12 and future is None:
+            pending += 1
+            continue
+        label, reason = (
+            _outcome_result(r, future) if future else (None, "incomplete_sources_or_time_guard")
+        )
         state = "pending" if future is None else "evaluated" if label is not None else "unavailable"
         payload = dict(
             prediction_id=p["prediction_id"],
             state=state,
-            reason="incomplete_sources_or_time_guard"
-            if state == "pending"
-            else "neutral_cost_band"
-            if state == "unavailable"
-            else "verified_original_outcome",
+            reason=reason,
             actual_label=label,
             future=future,
             future_pin=digest(future) if future else None,
@@ -928,8 +1124,13 @@ def resolve(
         ).to_dict()
         head = result["head_pin"]
         resolved += state == "evaluated"
+        neutral += reason == "neutral_cost_band"
+        ineligible += reason == "nontrading_outcome_session"
         pending += state == "pending"
-    return dict(head_pin=head, evaluated_this_run=resolved, pending=pending)
+    result = dict(head_pin=head, evaluated_this_run=resolved, pending=pending)
+    if r["version"] == R12:
+        result.update(neutral_this_run=neutral, ineligible_this_run=ineligible)
+    return result
 
 
 def recover(
@@ -944,11 +1145,212 @@ def recover(
     return result
 
 
-def report(d: dict[str, Any], journal: Path, head: str) -> dict[str, Any]:
+def maturity(
+    d: dict[str, Any], journal: Path, head: str, *, at: datetime | None = None
+) -> dict[str, Any]:
+    reg, entries = verify(d, journal, head)
+    r = reg.to_dict()
+    require(r["version"] == R12, "direction_r12_registration_required")
+    return _maturity(d, r, entries, _at(at))
+
+
+def _maturity(
+    d: dict[str, Any], r: dict[str, Any], entries: list[dict[str, Any]], now: datetime
+) -> dict[str, Any]:
+    from donghak_stock_vision.models.direction_forecast import maturity_status
+
+    outcomes = {
+        e["payload"]["prediction_id"]: e["payload"] for e in entries if e["kind"] == "outcome"
+    }
+    results = {}
+    for e in entries:
+        if e["kind"] != "prediction":
+            continue
+        p = e["payload"]
+        state = maturity_status(p, outcomes.get(e["event_id"]), now)
+        if state == "DATA_UNAVAILABLE":
+            future = _future(d, r, p, now)
+            if future is not None:
+                state = (
+                    "INELIGIBLE"
+                    if _outcome_result(r, future)[1] == "nontrading_outcome_session"
+                    else "MATURED"
+                )
+        results[e["event_id"]] = state
+    counts = {
+        state: sum(s == state for s in results.values())
+        for state in (
+            "PENDING",
+            "MATURED",
+            "EVALUATED",
+            "DATA_UNAVAILABLE",
+            "INELIGIBLE",
+        )
+    }
+    return dict(
+        status="COMPLETE",
+        checked_at=now.isoformat(),
+        forecasts=results,
+        counts=counts,
+        latest_forecast_at=max(
+            (e["recorded_at"] for e in entries if e["kind"] == "prediction"), default=None
+        ),
+        latest_evaluation_at=max((o["checked_at"] for o in outcomes.values()), default=None),
+        pit_qualified=False,
+        performance_approved=False,
+    )
+
+
+def report(
+    d: dict[str, Any], journal: Path, head: str, *, at: datetime | None = None
+) -> dict[str, Any]:
     from donghak_stock_vision.models.direction_evaluation import publication
 
     reg, entries = verify(d, journal, head)
-    return publication(reg.to_dict(), entries)
+    r = reg.to_dict()
+    now = _at(at)
+    statuses = _maturity(d, r, entries, now)["forecasts"] if r["version"] == R12 else None
+    result = publication(r, entries, now=now, statuses=statuses)
+    if r["version"] == R12:
+        result["r12Source"] = _r12_public_source(d, now)
+    return result
+
+
+def _experience_entries(
+    d: dict[str, Any], journal: Path | None, head: str | None
+) -> tuple[FrozenJSON, list[dict[str, Any]], list[str]]:
+    if "streams" not in d:
+        require(journal is not None and head is not None, "direction_journal_reference")
+        assert journal is not None and head is not None
+        reg, entries = verify(d, journal, head)
+        return reg, entries, [head]
+    require(journal is None and head is None, "direction_r12_collection_has_own_heads")
+    registration_owner = None
+    events_by_id: dict[str, dict[str, Any]] = {}
+    heads = []
+    root = None
+    for kind, request, path, trusted_head in _stream_requests(d):
+        require(kind == "direction_v3", "direction_r12_experience_stream")
+        reg, entries = verify(request, path, trusted_head)
+        require(
+            reg.to_dict()["version"] == R12
+            and (registration_owner is None or registration_owner == reg)
+            and (root is None or root == request["operational"]["root"]),
+            "direction_r12_experience_stream",
+        )
+        registration_owner, root = reg, request["operational"]["root"]
+        require(trusted_head not in heads, "direction_r12_duplicate_experience_head")
+        heads.append(trusted_head)
+        for entry in entries:
+            key = entry["event_id"]
+            require(key not in events_by_id, "direction_r12_duplicate_experience_event")
+            events_by_id[key] = entry
+    assert registration_owner is not None
+    return registration_owner, sorted(events_by_id.values(), key=lambda e: e["recorded_at"]), heads
+
+
+def experiences(
+    d: dict[str, Any],
+    journal: Path | None,
+    head: str | None,
+    *,
+    as_of: datetime,
+    model_id: str,
+    horizon: int,
+) -> dict[str, Any]:
+    """Build a time-bounded private dataset for one registered model and horizon."""
+    from donghak_stock_vision.models.direction_evaluation import publication
+    from donghak_stock_vision.models.direction_forecast import outcome_experience
+    from donghak_stock_vision.models.evaluation_evidence import calendar_evidence
+
+    reg, entries, heads = _experience_entries(d, journal, head)
+    r = reg.to_dict()
+    require(r["version"] == R12 and horizon in (1, 5), "direction_r12_registration_required")
+    require(
+        r["models"][str(horizon)]["experiment_id"] == sha(model_id),
+        "direction_r12_experience_model",
+    )
+    as_of = _at(as_of)
+    require(as_of <= _at(None), "direction_r12_future_export_cutoff")
+    entries = [e for e in entries if timestamp(e["recorded_at"]) <= as_of]
+    evidence = publication(r, entries, now=as_of)["predictions"]
+    sealed = {e["event_id"]: e["payload"] for e in entries}
+    rows = []
+    for p in evidence:
+        if (
+            p["modelId"] != model_id
+            or p["horizon"] != horizon
+            or p["sourceQuality"] != "local_provider_capture"
+        ):
+            continue
+        experience = outcome_experience(p)
+        if experience is None or timestamp(experience["availableAt"]) > as_of:
+            continue
+        forecast = sealed[p["predictionId"]]
+        outcome = sealed[experience["evaluationId"]]
+        label_at = max(timestamp(b["collected_at"]) for b in outcome["future"]["bars"])
+        require(
+            timestamp(forecast["generated_at"]) < label_at <= timestamp(experience["availableAt"]),
+            "direction_r12_experience_clock",
+        )
+        sample = _sample(
+            p["ticker"],
+            p["inputTradingDate"],
+            tuple(forecast["features"]),
+            timestamp(p["createdAt"]),
+        )
+        from donghak_stock_vision.models.stock_generalization import regime
+
+        rows.append(
+            experience
+            | dict(
+                features=forecast["features"],
+                featureVersion=forecast["feature_version"],
+                regimes=regime(sample),
+                actualLabel=p["actualLabel"],
+                labelAvailableAt=label_at.isoformat(),
+                predictionCreatedAt=p["createdAt"],
+                forecastHash=p["r12Evidence"]["forecastHash"],
+                receiptPin=outcome["future_pin"],
+            )
+        )
+    rows.sort(key=lambda row: (row["referenceDate"], row["ticker"], row["predictionId"]))
+    adequacy = calendar_evidence(
+        [
+            dict(
+                ticker=row["ticker"],
+                day=row["referenceDate"],
+                end=row["targetDate"],
+                label=row["actualLabel"],
+            )
+            for row in rows
+            if row["actualLabel"] is not None
+        ]
+    )
+    admitted = set(adequacy["calendar_dates"])
+    training = [
+        row for row in rows if row["actualLabel"] is not None and row["referenceDate"] in admitted
+    ]
+    ready = adequacy["status"] == "READY_FOR_EXISTING_EVALUATOR"
+    return dict(
+        version="r12_temporal_experience_v1",
+        as_of=as_of.isoformat(),
+        head_pin=head,
+        head_pins=heads,
+        registration_id=reg.identifier,
+        parent_model_id=model_id,
+        parent_model_version=r["models"][str(horizon)]["sha256"],
+        new_model_version_required=True,
+        validation_forecast_must_follow=as_of.isoformat(),
+        validation_excluded_prediction_ids=[row["predictionId"] for row in training]
+        if ready
+        else [],
+        experience_rows=rows,
+        eligible_training_rows=training if ready else [],
+        evidence=adequacy,
+        training_authorized=False,
+        status="READY_FOR_RESEARCH_REVIEW" if ready else "BLOCKED",
+    )
 
 
 def audit(d: dict[str, Any], journal: Path, head: str) -> dict[str, Any]:
@@ -1050,7 +1452,10 @@ def audit(d: dict[str, Any], journal: Path, head: str) -> dict[str, Any]:
                 evaluated=m["evaluated"],
                 duplicate_evaluations=m["duplicateEvaluationRows"],
                 pending=m["pending"],
-                neutral=sum(row["state"] == "unavailable" for row in group),
+                neutral=sum(
+                    row["observation_window"]["outcomeReason"] == "neutral_cost_band"
+                    for row in group
+                ),
                 local_nonoverlapping_anchors=m["independentAnchors"],
                 independently_qualified_anchors=m["qualifiedAnchors"],
                 remaining_independent_anchors=remaining,
@@ -1084,17 +1489,15 @@ def audit(d: dict[str, Any], journal: Path, head: str) -> dict[str, Any]:
     )
 
 
-def publish_streams(d: dict[str, Any]) -> dict[str, Any]:
-    from donghak_stock_vision.models.direction_evaluation import summarize
-
+def _stream_requests(d: dict[str, Any]) -> list[tuple[str, dict[str, Any], Path, str]]:
     fields(d, "version streams")
     require(
-        d["version"] == "direction_shadow_collection_v1" and 1 <= len(d["streams"]) <= 10,
+        d["version"] == "direction_shadow_collection_v1"
+        and type(d["streams"]) is list
+        and 1 <= len(d["streams"]) <= 10,
         "direction_publication_bound",
     )
-    rows = []
-    identities = {}
-    cohorts: dict[str, int] = {}
+    streams = []
     for item in d["streams"]:
         fields(item, "kind request request_pin_file journal head_pin_file")
         require(item["kind"] in ("direction_v3", "legacy_v1_v2"), "direction_stream_kind")
@@ -1103,20 +1506,50 @@ def publish_streams(d: dict[str, Any]) -> dict[str, Any]:
             digest(request) == read_pin(Path(item["request_pin_file"])),
             "direction_stream_request_pin",
         )
-        from donghak_stock_vision.models.direction_evaluation import publication
+        streams.append(
+            (item["kind"], request, Path(item["journal"]), read_pin(Path(item["head_pin_file"])))
+        )
+    return streams
 
-        if item["kind"] == "legacy_v1_v2":
+
+def publish_streams(d: dict[str, Any]) -> dict[str, Any]:
+    from donghak_stock_vision.models.direction_evaluation import publication, summarize
+
+    rows = []
+    identities = {}
+    r12_source = None
+    r12_owner = None
+    r12_seen: set[str] = set()
+    latest_input = ""
+    cohorts: dict[str, int] = {}
+    now = _at(None)
+    for kind, request, journal, head in _stream_requests(d):
+        if kind == "legacy_v1_v2":
             from donghak_stock_vision.models.direction_evaluation import legacy_publication
             from donghak_stock_vision.storage import shadow_prediction as legacy
 
-            legacy.verify(request, Path(item["journal"]), read_pin(Path(item["head_pin_file"])))
-            entries = legacy.events(Path(item["journal"]), read_pin(Path(item["head_pin_file"])))
+            legacy.verify(request, journal, head)
+            entries = legacy.events(journal, head)
             value = legacy_publication(entries)
         else:
-            reg, entries = verify(
-                request, Path(item["journal"]), read_pin(Path(item["head_pin_file"]))
+            reg, entries = verify(request, journal, head)
+            r = reg.to_dict()
+            statuses = (
+                _maturity(request, r, entries, now)["forecasts"] if r["version"] == R12 else None
             )
-            value = publication(reg.to_dict(), entries)
+            value = publication(r, entries, now=now, statuses=statuses)
+            if r["version"] == R12:
+                owner = (reg.identifier, request["operational"]["root"])
+                ids = {p["predictionId"] for p in value["predictions"]}
+                require(
+                    (r12_owner is None or r12_owner == owner) and not ids & r12_seen,
+                    "direction_r12_publication_stream_conflict",
+                )
+                r12_owner = owner
+                r12_seen.update(ids)
+                if request["input_trading_date"] > latest_input:
+                    latest_input = request["input_trading_date"]
+                    r12_source = _r12_public_source(request, now)
         sources = {
             e["payload"]["prediction_id"]: e["payload"]["input_source_pin"]
             for e in entries
@@ -1142,4 +1575,7 @@ def publish_streams(d: dict[str, Any]) -> dict[str, Any]:
             }
             identities[digest(identity)] = identity
     require(len(rows) <= 1000, "direction_publication_prediction_bound")
-    return summarize(rows, list(identities.values()))
+    result = summarize(rows, list(identities.values()))
+    if r12_source is not None:
+        result["r12Source"] = r12_source
+    return result

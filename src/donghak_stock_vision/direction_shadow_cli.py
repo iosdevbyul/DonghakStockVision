@@ -28,6 +28,8 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "record",
             "resolve",
             "report",
+            "maturity",
+            "experiences",
             "audit",
             "recover",
             "publish",
@@ -43,12 +45,18 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
     p.add_argument("--pins-root", type=Path)
     p.add_argument("--intent", type=Path)
     p.add_argument("--intent-pin-file", type=Path)
+    p.add_argument("--as-of", type=str)
+    p.add_argument("--model-id", type=str)
+    p.add_argument("--horizon", type=int, choices=(1, 5))
+    p.add_argument("--ticker", action="append", help="R12 record only; select a registered ticker")
 
 
 def run(args: argparse.Namespace) -> int:
     from donghak_stock_vision.storage import direction_shadow as owner
 
     try:
+        tickers = getattr(args, "ticker", None)
+        require(args.action == "record" or tickers is None, "direction_r12_ticker_scope")
         d = document(str(args.request))
         require(digest(d) == read_pin(args.request_pin_file), "direction_request_pin")
         ensemble = (
@@ -74,15 +82,43 @@ def run(args: argparse.Namespace) -> int:
             result = owner.register(d).to_dict()
         elif args.action == "preflight":
             result = owner.preflight(d)
+        elif args.action == "experiences":
+            from donghak_stock_vision.data.learning import timestamp
+
+            require(
+                args.as_of is not None and args.model_id is not None and args.horizon is not None,
+                "direction_r12_experience_arguments",
+            )
+            head = read_pin(args.head_pin_file) if args.head_pin_file is not None else None
+            if "streams" in d:
+                for kind, request, journal, _ in owner._stream_requests(d):
+                    require(kind == "direction_v3", "direction_r12_experience_stream")
+                    output_paths(
+                        args.report,
+                        args.report_pin_file,
+                        [
+                            journal.parent,
+                            Path(request["operational"]["root"]),
+                            Path(request["research"]["database"]).parent,
+                            Path(request["registration"]).parent,
+                        ],
+                    )
+            result = owner.experiences(
+                d,
+                args.journal,
+                head,
+                as_of=timestamp(args.as_of),
+                model_id=args.model_id,
+                horizon=args.horizon,
+            )
         else:
             require(
                 args.journal is not None and args.head_pin_file is not None,
                 "direction_journal_reference",
             )
             head = read_pin(args.head_pin_file)
-            if args.action in ("report", "audit"):
-                reader = owner.report if args.action == "report" else owner.audit
-                result = reader(d, args.journal, head)
+            if args.action in ("report", "audit", "maturity"):
+                result = getattr(owner, args.action)(d, args.journal, head)
             elif args.action == "recover":
                 require(
                     args.intent is not None and args.intent_pin_file is not None,
@@ -102,9 +138,17 @@ def run(args: argparse.Namespace) -> int:
                     ),
                     "direction_protected_output",
                 )
-                result = getattr(owner, args.action)(
-                    d, args.journal, head, args.intents, args.pins_root
-                )
+                if args.action == "record":
+                    result = owner.record(
+                        d,
+                        args.journal,
+                        head,
+                        args.intents,
+                        args.pins_root,
+                        tickers=tuple(sorted(tickers)) if tickers else None,
+                    )
+                else:
+                    result = owner.resolve(d, args.journal, head, args.intents, args.pins_root)
         value = FrozenJSON.freeze(result)
         args.report.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         args.report_pin_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -125,6 +169,7 @@ def run(args: argparse.Namespace) -> int:
                     status=result.get(
                         "status", "REGISTERED" if args.action == "register" else "COMPLETE"
                     ),
+                    source_issue=result.get("source_issue"),
                     new_predictions=result.get("new_predictions", 0),
                     new_evaluations=result.get("evaluated_this_run", 0),
                     network_requests=0,

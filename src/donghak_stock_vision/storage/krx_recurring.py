@@ -1,10 +1,12 @@
 """Prospective recurring owner-reviewed KOSPI scope over existing capture storage."""
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from typing import Any
 
 from donghak_stock_vision.backtest.data import FrozenJSON
+from donghak_stock_vision.backtest.historical_readiness import CalendarMonthSource
 from donghak_stock_vision.backtest.validation import fields, require, sha, text, utc
 from donghak_stock_vision.data.forward_capture import ForwardCapturePlan, FullMarketScope
 from donghak_stock_vision.data.schema import SEOUL
@@ -17,6 +19,61 @@ from donghak_stock_vision.storage.krx_authorization import (
 )
 
 POLICY = "operator_full_market_recurring_v1"
+
+
+CALENDAR_POLICY = "operator_full_market_calendar_v2"
+
+
+def observation_lag(policy: dict[str, Any]) -> int:
+    lag = policy["max_observation_lag_days"]
+    maximum = 366 if policy["version"] == CALENDAR_POLICY else 7
+    require(type(lag) is int and 1 <= lag <= maximum, "recurring_observation_lag_invalid")
+    return int(lag)
+
+
+def collection_scope(policy: dict[str, Any]) -> FullMarketScope:
+    if policy["version"] != CALENDAR_POLICY:
+        return FullMarketScope.from_dict(policy["full_market_scope"])
+    calendars = policy["calendars"]
+    require(type(calendars) is list and 1 <= len(calendars) <= 12, "recurring_calendar_bound")
+    days: dict[str, str] = {}
+    for value in calendars:
+        fields(value, "raw source normalized_pin")
+        month = (
+            CalendarMonthSource(
+                bounded(Path(value["raw"]), 1024**2),
+                FrozenJSON(bounded(Path(value["source"]), 65536).decode()),
+                value["normalized_pin"],
+            )
+            .verify()
+            .to_dict()["days"]
+        )
+        require(not days.keys() & month.keys(), "recurring_calendar_overlap")
+        days.update(month)
+    start, end = utc(policy["valid_from"]), utc(policy["valid_until"])
+    floor = date.fromisoformat(policy["recovery_from"])
+    require(
+        floor >= date.fromisoformat(policy["approved_from"]), "recurring_recovery_outside_approval"
+    )
+    ordered = sorted(date.fromisoformat(day) for day in days)
+    require(
+        len(ordered) == (ordered[-1] - ordered[0]).days + 1 and ordered[0] <= floor <= ordered[-1],
+        "recurring_calendar_coverage_missing",
+    )
+    sessions = tuple(
+        day
+        for day in ordered
+        if floor <= day < end.astimezone(SEOUL).date() and days[day.isoformat()] == "session"
+    )
+    return FullMarketScope(start, end, sessions, calendar_backed=True)
+
+
+def collection_eligible(policy: dict[str, Any], day: date, at: datetime) -> bool:
+    local = utc(at).astimezone(SEOUL)
+    age = (local.date() - day).days
+    return 1 <= age <= observation_lag(policy) and (
+        policy["version"] != CALENDAR_POLICY or age > 1 or local.time() >= time(8)
+    )
 
 
 def verify_recurring_authorization(
@@ -40,17 +97,19 @@ def verify_recurring_authorization(
     )
     policy = FrozenJSON(bounded(root / "recurring-policy.json", 65536).decode())
     require(policy.identifier == sha(ref["grant_pin"]), "recurring_policy_pin_mismatch")
+    value = policy.to_dict()
+    calendar_backed = value["version"] == CALENDAR_POLICY
     d = fields(
-        policy.to_dict(),
+        value,
         "version operator_id acknowledgement scope_acknowledgement reviewed_at "
         "valid_from valid_until "
         "approved_from approved_through service_id method permission terms specification endpoint "
         "capture_root transport document_origin max_observation_lag_days credential_sha256 uses "
-        "full_market_scope daily_limit verified_service_daily_limit "
-        "max_response_bytes max_seconds interval_seconds",
+        "daily_limit verified_service_daily_limit max_response_bytes max_seconds interval_seconds"
+        + (" recovery_from calendars" if calendar_backed else " full_market_scope"),
     )
     require(
-        d["version"] == POLICY
+        d["version"] in (POLICY, CALENDAR_POLICY)
         and d["acknowledgement"] == OPERATOR_ACK
         and d["scope_acknowledgement"] == "explicit_full_market_recurring_read_only",
         "new_full_market_operator_review_required",
@@ -62,7 +121,7 @@ def verify_recurring_authorization(
         and d["endpoint"] == endpoint(plan),
         "recurring_service_endpoint_mismatch",
     )
-    scope = FullMarketScope.from_dict(d["full_market_scope"])
+    scope = collection_scope(d)
     require(scope == plan.full_market_scope, "recurring_scope_mismatch")
     require(
         d["uses"] == {"private_capture": True, "forward_signal": False, "paper": False}
@@ -88,8 +147,6 @@ def verify_recurring_authorization(
         ),
         "recurring_review_must_precede_capture",
     )
-    from datetime import date
-
     first, last = (date.fromisoformat(d[n]) for n in ("approved_from", "approved_through"))
     require(
         first <= start.astimezone(SEOUL).date() <= last
@@ -112,10 +169,6 @@ def verify_recurring_authorization(
         ),
         "recurring_plan_budget_mismatch",
     )
-    require(
-        type(d["max_observation_lag_days"]) is int and 1 <= d["max_observation_lag_days"] <= 7,
-        "recurring_observation_lag_invalid",
-    )
     verify_operator_documents(d, root)
     require(
         plan.authorization_reference == policy.identifier
@@ -136,7 +189,7 @@ def verify_recurring_authorization(
     sha(d["credential_sha256"])
     review_time(policy, at)
     require(
-        1 <= (utc(at).astimezone(SEOUL).date() - plan.day).days <= d["max_observation_lag_days"],
+        collection_eligible(d, plan.day, at),
         "outside_recurring_forward_observation_lag",
     )
     return policy

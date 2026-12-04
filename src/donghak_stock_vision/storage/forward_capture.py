@@ -14,7 +14,8 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as wall_time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -527,13 +528,20 @@ def run_capture(
                 "AND capture_id<>? LIMIT 1",
                 (plan.day.isoformat(), capture_id),
             ).fetchone()
-            require(other is None, "duplicate_collection_date")
-            if (
-                connection.execute(
-                    "SELECT 1 FROM forward_intents WHERE capture_id=?", (capture_id,)
-                ).fetchone()
-                is None
-            ):
+            existing = connection.execute(
+                "SELECT 1 FROM forward_intents WHERE capture_id=?", (capture_id,)
+            ).fetchone()
+            if existing is None:
+                if other is not None:
+                    require(
+                        attempt == _recurring_retry(connection, plan, clock()),
+                        "duplicate_collection_date",
+                    )
+                else:
+                    require(
+                        attempt not in (PUBLICATION_RECHECK, TRANSPORT_RECOVERY),
+                        "recurring_retry_requires_original_receipt",
+                    )
                 require(
                     (root / DB).stat().st_size + plan.max_response_bytes * 8 + 65536
                     <= 256 * 1024**2,
@@ -908,11 +916,92 @@ def verify_operator_capture_authorization(
     )
 
 
+RECURRING_ATTEMPT = "scheduler-daily"
+PUBLICATION_RECHECK = "scheduler-publication-recheck"
+TRANSPORT_RECOVERY = "scheduler-transport-recovery"
+
+
+def _empty_market_response(
+    connection: sqlite3.Connection, plan: ForwardCapturePlan, response: dict[str, Any]
+) -> bool:
+    metadata = response["metadata"]
+    if not (metadata["complete"] and metadata["http_status"] == 200 and metadata["error"] is None):
+        return False
+    wire = connection.execute(
+        "SELECT body FROM raw_pages WHERE id=?", (response["raw_id"],)
+    ).fetchone()
+    try:
+        page = _response_page(plan, wire[0], metadata)
+        return FrozenJSON(page.body.decode("utf-8")).to_dict() == {"OutBlock_1": []}
+    except (ProviderError, ValueError):
+        return False
+
+
+def empty_market_capture(root: Path, plan: ForwardCapturePlan, owner: FrozenJSON) -> bool:
+    responses = owner.to_dict()["responses"]
+    with closing(_connection(root)) as connection:
+        return len(responses) == 1 and _empty_market_response(connection, plan, responses[0])
+
+
+def _recurring_retry(
+    connection: sqlite3.Connection, plan: ForwardCapturePlan, at: datetime
+) -> str | None:
+    """Determine a single new attempt from completed, pinned no-price receipts."""
+    if plan.full_market_scope is None or not plan.full_market_scope.calendar_backed:
+        return None
+    local = utc(at).astimezone(SEOUL)
+    days = (local.date() - plan.day).days
+    if days < 1 or local.time() < wall_time(8):
+        return None
+    rows = connection.execute(
+        "SELECT i.capture_id,i.plan,i.attempt,m.pin FROM forward_intents i "
+        "LEFT JOIN forward_manifests m USING(capture_id) "
+        "WHERE json_extract(i.plan,'$.day')=? ORDER BY i.rowid LIMIT 3",
+        (plan.day.isoformat(),),
+    ).fetchall()
+    if [row[2] for row in rows] not in (
+        [RECURRING_ATTEMPT],
+        [RECURRING_ATTEMPT, PUBLICATION_RECHECK],
+    ):
+        return None
+    verified = []
+    for capture_id, document, _, pin in rows:
+        if pin is None:
+            return None
+        original = ForwardCapturePlan.from_dict(FrozenJSON(document).to_dict())
+        if original.full_market_scope is None or not original.full_market_scope.calendar_backed:
+            return None
+        receipt = _project(connection, original, capture_id)
+        require(receipt.identifier == sha(pin), "publication_recheck_original_pin_mismatch")
+        responses = receipt.to_dict()["responses"]
+        if len(responses) != 1:
+            return None
+        verified.append((original, responses[0]))
+    original, response = verified[-1]
+    metadata = response["metadata"]
+    completed = utc(metadata["response_completed_at"]).astimezone(SEOUL)
+    if completed.date() < plan.day or local < completed + timedelta(minutes=10):
+        return None
+    if len(verified) == 1 and days <= 4 and _empty_market_response(connection, original, response):
+        return PUBLICATION_RECHECK
+    if (
+        metadata["http_status"] is None
+        and not metadata["complete"]
+        and metadata["error"] == "network_transport_error"
+        and response["body_bytes"] == 0
+        and (len(verified) == 1 or _empty_market_response(connection, *verified[0]))
+    ):
+        return TRANSPORT_RECOVERY
+    return None
+
+
 def _recurring_state(root: Path, plan: ForwardCapturePlan, at: datetime) -> dict[str, Any]:
     """Read-only preview; absence is zero use, never an implicit archive initialization."""
 
     require(not root.is_symlink(), "capture_symlink_forbidden")
-    state: dict[str, Any] = dict(paused=False, duplicate=False, locally_used_requests=0)
+    state: dict[str, Any] = dict(
+        paused=False, duplicate=False, locally_used_requests=0, retry_attempt=None
+    )
     if not (root / DB).exists():
         return state
     with closing(_connection(root)) as connection:
@@ -955,6 +1044,8 @@ def _recurring_state(root: Path, plan: ForwardCapturePlan, at: datetime) -> dict
                 ).fetchone()
                 is not None
             )
+        if state["duplicate"]:
+            state["retry_attempt"] = _recurring_retry(connection, plan, at)
         require(
             not versions or exists("request_budget"), "recurring_request_budget_history_missing"
         )
@@ -1078,7 +1169,10 @@ def recurring_preview(
         state = _recurring_state(capture_root, plan, at)
         for flag, reason in (
             (state["paused"], "recurring_collection_paused"),
-            (state["duplicate"], "duplicate_collection_date"),
+            (
+                state["duplicate"] and attempt != state["retry_attempt"],
+                "duplicate_collection_date",
+            ),
             (state["locally_used_requests"] >= plan.daily_limit, "local_daily_budget_exhausted"),
         ):
             if flag:
