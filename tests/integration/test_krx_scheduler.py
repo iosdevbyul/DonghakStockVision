@@ -693,3 +693,21 @@ def test_native_launchd_override_output_variants(
         result = krx_launchd.status(config, path)
     assert result["loaded"] and result["application_enabled"]
     assert result["launchd_enabled"] == result["enabled"] == expected
+
+
+def test_r12_launchagent_includes_weekend_slots(config: SchedulerConfig, tmp_path: Path) -> None:
+    settings = config.document.to_dict() | dict(
+        hour=8,
+        minute=5,
+        r12_forecast=dict(
+            template=str(tmp_path / "request.json"),
+            template_pin_file=str(tmp_path / "request.pin"),
+            output_root=str(tmp_path / "journal"),
+        ),
+    )
+    r12 = SchedulerConfig(FrozenJSON.freeze(settings))
+    body = plistlib.loads(krx_launchd.plist_bytes(r12, tmp_path / "settings.json"))
+    assert body["StartCalendarInterval"] == [
+        dict(Weekday=day, Hour=8, Minute=minute) for day in range(7) for minute in (5, 20)
+    ]
+    assert "--scheduled" in body["ProgramArguments"] and not body["RunAtLoad"]

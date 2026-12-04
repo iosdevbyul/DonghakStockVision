@@ -1,15 +1,17 @@
 """Optional research continuation; original collection and journal owners remain authoritative."""
 
 import hashlib
+import os
 import re
 import sqlite3
+import tempfile
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import fields, require, sha
-from donghak_stock_vision.data.direction_shadow import R12
+from donghak_stock_vision.data.direction_shadow import R12, R12_PUBLICATION_POINTER
 from donghak_stock_vision.data.forward_capture import FullMarketScope
 from donghak_stock_vision.data.learning import digest, timestamp
 from donghak_stock_vision.data.schema import SEOUL
@@ -19,6 +21,7 @@ from donghak_stock_vision.storage.krx_backlog import _records, _verify
 from donghak_stock_vision.storage.krx_scheduler import SchedulerConfig, _policy
 from donghak_stock_vision.storage.operational_market import DB
 from donghak_stock_vision.storage.real_market_dataset import document
+from donghak_stock_vision.storage.research_resources import lock
 from donghak_stock_vision.storage.shadow_prediction import (
     Clock,
     _calendar,
@@ -479,6 +482,41 @@ def _rolling_head(journal: Path, pins: Path) -> str:
     return head
 
 
+def publish_r12_head(root: Path, path: Path, fingerprint: str, checked_at: str) -> None:
+    """Expose only a finalized immutable publication from the private journal owner."""
+    value = FrozenJSON.freeze(
+        dict(
+            file=path.relative_to(root).as_posix(),
+            sha256=sha(fingerprint),
+            checked_at=timestamp(checked_at).isoformat(),
+        )
+    )
+    pointer = root / R12_PUBLICATION_POINTER
+    with lock(root, ".r12-publication.lock"):
+        if pointer.exists():
+            require(
+                not pointer.is_symlink() and pointer.stat().st_mode & 0o077 == 0,
+                "handoff_r12_publication_pointer_private",
+            )
+            previous = FrozenJSON(bounded(pointer, 4096).decode()).to_dict()
+            if timestamp(previous["checked_at"]) >= timestamp(checked_at):
+                return
+        fd, temporary = tempfile.mkstemp(prefix=".r12-publication-", dir=root)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(value.payload_json.encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, pointer)
+            parent = os.open(root, os.O_RDONLY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+
 def rolling_forecast(config: SchedulerConfig, options: dict[str, Any]) -> dict[str, Any]:
     """Rebuild a date-scoped request from the original verified completion ledger."""
     from donghak_stock_vision.storage import direction_shadow
@@ -598,6 +636,9 @@ def rolling_forecast(config: SchedulerConfig, options: dict[str, Any]) -> dict[s
         with publication.open("rb") as source:
             publication_sha = hashlib.file_digest(source, "sha256").hexdigest()
         _retain(pins / (released.identifier + "-publication.sha256"), publication_sha)
+        publish_r12_head(
+            root, publication, publication_sha, released.to_dict()["r12Source"]["checkedAt"]
+        )
         return dict(
             status="completed",
             input_day=anchor,

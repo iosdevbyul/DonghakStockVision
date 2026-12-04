@@ -12,6 +12,7 @@ from donghak_stock_vision.data.schema import SEOUL, validate_ticker
 VERSION = "direction_shadow_event_v3"
 R12 = "direction_shadow_registration_v5"
 R12_REQUEST = "direction_shadow_registration_request_v5"
+R12_PUBLICATION_POINTER = "latest-publication.json"
 
 
 def contract(h: int) -> dict[str, Any]:

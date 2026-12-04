@@ -874,3 +874,64 @@ def test_r12_experience_collection_rejects_duplicate_forecasts(
     monkeypatch.setattr(owner, "verify", lambda *_: (registration, [entries[0]]))
     with pytest.raises(ValueError, match="duplicate_experience_event"):
         owner._experience_entries(streams, None, None)
+
+
+def test_r12_api_reads_new_publication_without_restarting(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from donghak_stock_vision.ai_model_routes import Principal, ScopedBearerAuthority
+    from donghak_stock_vision.api.app import create_app
+    from donghak_stock_vision.direction_shadow_routes import DirectionPublication
+    from donghak_stock_vision.storage.shadow_handoff import publish_r12_head
+
+    root = tmp_path / "journal"
+    shard = root / "2026-49"
+    shard.mkdir(parents=True, mode=0o700)
+    root.chmod(0o700)
+    legacy = tmp_path / "legacy.json"
+    release = summarize([], [])
+    write_new(legacy, FrozenJSON.freeze(release).payload_json)
+
+    def release_r12(day: str) -> tuple[Path, str]:
+        checked = f"{day}T13:00:00+00:00"
+        version = FrozenJSON.freeze(
+            release
+            | dict(
+                r12Source=dict(
+                    checkedAt=checked,
+                    sourceTradeDate=day,
+                    lastReceiptAt=checked,
+                    sourceArchivePin=digest(day),
+                    readiness="BLOCKED",
+                    blockers=[],
+                    eligibleTickers=[],
+                )
+            )
+        )
+        path = shard / f"{version.identifier}-publication.json"
+        write_new(path, version.payload_json)
+        publish_r12_head(root, path, sha(path), checked)
+        return path, checked
+
+    previous, stamp = release_r12("2026-12-03")
+    reader = DirectionPublication(legacy, sha(legacy), r12_root=root)
+    secret = "offline-r12-reader-test-12345678"
+    authority = ScopedBearerAuthority([(secret, Principal("reader", frozenset({"research:read"})))])
+    app = create_app(direction_reader=reader, direction_authorize=authority)
+    route = "/api/v1/research/predictions/r12/status"
+    auth = {"Authorization": "Bearer " + secret}
+    with TestClient(app, client=("127.0.0.1", 1234), base_url="http://127.0.0.1") as client:
+        assert (
+            client.get(route, headers=auth).json()["sourceStatus"]["sourceTradeDate"]
+            == "2026-12-03"
+        )
+        updated, _ = release_r12("2026-12-04")
+        publish_r12_head(root, previous, sha(previous), stamp)
+        assert (
+            client.get(route, headers=auth).json()["sourceStatus"]["sourceTradeDate"]
+            == "2026-12-04"
+        )
+        assert reader.read().r12Source is None
+        updated.write_bytes(b"corrupted")
+        assert client.get(route, headers=auth).status_code == 503
+        assert client.get("/api/v1/research/predictions", headers=auth).status_code == 200

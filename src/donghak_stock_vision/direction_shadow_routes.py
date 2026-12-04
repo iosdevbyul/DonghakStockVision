@@ -1,6 +1,7 @@
 """Approved sanitized publication; authenticated clients never open a journal."""
 
 import hashlib
+import re
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
@@ -355,24 +356,75 @@ class Publication(Strict):
 
 
 class DirectionPublication:
-    def __init__(self, path: Path, expected_sha256: str) -> None:
+    def __init__(self, path: Path, expected_sha256: str, *, r12_root: Path | None = None) -> None:
         self.path = path
         self.expected = expected_sha256
+        self.r12_root = r12_root
         self.read()
+        if r12_root is not None:
+            self.read_r12()
 
     def read(self) -> Publication:
+        return self._read(self.path, self.expected)
+
+    def read_r12(self) -> Publication:
+        if self.r12_root is None:
+            return self.read()
+        from donghak_stock_vision.backtest.data import FrozenJSON
+        from donghak_stock_vision.backtest.validation import fields, require, sha
+        from donghak_stock_vision.data.direction_shadow import R12_PUBLICATION_POINTER
+        from donghak_stock_vision.data.learning import timestamp
+
+        try:
+            root = self.r12_root
+            pointer = root / R12_PUBLICATION_POINTER
+            require(
+                root.is_absolute()
+                and root.resolve() == root
+                and root.is_dir()
+                and root.stat().st_mode & 0o077 == 0
+                and not pointer.is_symlink()
+                and pointer.is_file()
+                and pointer.stat().st_nlink == 1
+                and pointer.stat().st_mode & 0o077 == 0
+                and 0 < pointer.stat().st_size <= 4096,
+                "direction_r12_publication_pointer_bound",
+            )
+            d = fields(FrozenJSON(pointer.read_text()).to_dict(), "file sha256 checked_at")
+            require(
+                isinstance(d["file"], str)
+                and re.fullmatch(r"[0-9]{4}-[0-9]{2}/[a-f0-9]{64}-publication\.json", d["file"])
+                is not None,
+                "direction_r12_publication_path",
+            )
+            publication = self._read(root / d["file"], sha(d["sha256"]))
+            require(
+                publication.r12Source is not None
+                and timestamp(publication.r12Source.checkedAt) == timestamp(d["checked_at"])
+                and all(
+                    p.r12Evidence is not None and p.sourceQuality == "local_provider_capture"
+                    for p in publication.predictions
+                ),
+                "direction_r12_publication_binding",
+            )
+            return publication
+        except (ValueError, OSError, TypeError) as error:
+            raise ValueError("direction_publication_unavailable") from error
+
+    @staticmethod
+    def _read(path: Path, expected: str) -> Publication:
         try:
             if (
-                not self.path.is_absolute()
-                or self.path.resolve() != self.path
-                or self.path.is_symlink()
-                or self.path.stat().st_nlink != 1
-                or self.path.stat().st_mode & 0o077
-                or not 0 < self.path.stat().st_size <= 10 * 1024**2
+                not path.is_absolute()
+                or path.resolve() != path
+                or path.is_symlink()
+                or path.stat().st_nlink != 1
+                or path.stat().st_mode & 0o077
+                or not 0 < path.stat().st_size <= 10 * 1024**2
             ):
                 raise ValueError("direction_publication_bound")
-            body = self.path.read_bytes()
-            if hashlib.sha256(body).hexdigest() != self.expected:
+            body = path.read_bytes()
+            if hashlib.sha256(body).hexdigest() != expected:
                 raise ValueError("direction_publication_pin")
             value = Publication.model_validate_json(body)
             if (
@@ -443,9 +495,9 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
     routes = APIRouter(prefix="/api/v1/research/predictions")
     guard = research_read_guard(authorize)
 
-    def read() -> Publication:
+    def read(*, r12: bool = False) -> Publication:
         try:
-            return reader.read()
+            return reader.read_r12() if r12 else reader.read()
         except ValueError:
             raise HTTPException(503, detail={"code": "direction_evidence_unavailable"}) from None
 
@@ -494,7 +546,7 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
     ) -> dict[str, Any]:
         return page([m.model_dump() for m in read().comparisons], offset, limit)
 
-    def r12_rows() -> list[dict[str, Any]]:
+    def r12_rows(publication: Publication | None = None) -> list[dict[str, Any]]:
         return [
             p.model_dump(exclude_unset=True)
             | dict(
@@ -502,7 +554,7 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
                 modelVersion=p.modelSha256,
                 predictedDirection="up" if p.predictedClass else "down",
             )
-            for p in reversed(read().predictions)
+            for p in reversed((publication or read(r12=True)).predictions)
             if p.r12Evidence is not None and p.sourceQuality == "local_provider_capture"
         ]
 
@@ -603,7 +655,8 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
 
     @routes.get("/r12/status", dependencies=[Depends(guard)])
     def forecast_status() -> dict[str, Any]:
-        rows = r12_rows()
+        publication = read(r12=True)
+        rows = r12_rows(publication)
         states = [r["r12Evidence"]["status"] for r in rows]
         return dict(
             state="AVAILABLE" if rows else "NO_FORECASTS",
@@ -628,7 +681,7 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
                     )
                 },
             ),
-            sourceStatus=read().r12Source,
+            sourceStatus=publication.r12Source,
             pitQualified=False,
         )
 
