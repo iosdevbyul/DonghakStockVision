@@ -26,7 +26,7 @@ from donghak_stock_vision.data.forward_capture import ForwardCapturePlan
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.providers.forward_capture import capture_client
 from donghak_stock_vision.storage.forward_capture import (
-    PUBLICATION_RECHECK,
+    RECURRING_ATTEMPT,
     _recurring_state,
     empty_market_capture,
     recurring_preview,
@@ -44,7 +44,7 @@ from donghak_stock_vision.storage.krx_recurring import (
 from donghak_stock_vision.storage.operational_capture import ingest_capture
 from donghak_stock_vision.storage.operational_market import OperationalMarketStore
 
-ATTEMPT = "scheduler-daily"
+ATTEMPT = RECURRING_ATTEMPT
 MAX_STATE = 512 * 1024
 
 
@@ -423,7 +423,7 @@ def inspect(config: SchedulerConfig, at: datetime) -> FrozenJSON:
         local_attempt = _recurring_state(config.path("capture_root"), candidate, at)
         assessment = recurring_preview(
             candidate,
-            PUBLICATION_RECHECK if local_attempt["publication_recheck"] else ATTEMPT,
+            local_attempt["retry_attempt"] or ATTEMPT,
             config.reference,
             None,
             at,
@@ -630,8 +630,10 @@ def _run_locked(
                 key = _credential(config)
                 if not key:
                     return finish("blocked", "missing_credentials")
-                if _recurring_state(config.path("capture_root"), plan, at)["publication_recheck"]:
-                    attempt = PUBLICATION_RECHECK
+                attempt = (
+                    _recurring_state(config.path("capture_root"), plan, at)["retry_attempt"]
+                    or ATTEMPT
+                )
                 attempt_fields = {"attempt": attempt} if attempt != ATTEMPT else {}
                 readiness = recurring_preview(
                     plan,

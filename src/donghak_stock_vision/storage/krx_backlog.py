@@ -20,7 +20,6 @@ from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.providers.base import ProviderError
 from donghak_stock_vision.storage.forward_capture import DB as CAPTURE_DB
 from donghak_stock_vision.storage.forward_capture import (
-    PUBLICATION_RECHECK,
     _recurring_state,
     recurring_preview,
 )
@@ -272,7 +271,7 @@ def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
             future.append(day.isoformat())
         else:
             local = _recurring_state(config.path("capture_root"), _daily_plan(policy, day), at)
-            if local["duplicate"] and not local["publication_recheck"]:
+            if local["duplicate"] and not local["retry_attempt"]:
                 reserved.append(day.isoformat())
             elif day.isoformat() in stored:
                 unverified_stored.append(day.isoformat())
@@ -287,12 +286,10 @@ def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
         try:
             key = _credential(config)
             candidate = _daily_plan(policy, datetime.fromisoformat(due[0]).date())
-            recheck = _recurring_state(config.path("capture_root"), candidate, at)[
-                "publication_recheck"
-            ]
+            recheck = _recurring_state(config.path("capture_root"), candidate, at)["retry_attempt"]
             readiness = recurring_preview(
                 candidate,
-                PUBLICATION_RECHECK if recheck else ATTEMPT,
+                recheck or ATTEMPT,
                 config.reference,
                 None,
                 at,

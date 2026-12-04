@@ -624,8 +624,10 @@ def test_old_completion_remains_verified_after_current_lag_expires(setup: Schedu
     assert "2025-07-03" not in view["expired_dates"] and view["due_dates"] == []
 
 
+@pytest.mark.parametrize("publication_transport_failure", [False, True])
 def test_calendar_policy_recovers_older_sessions_and_collects_after_openapi_window(
     setup: SchedulerConfig,
+    publication_transport_failure: bool,
 ) -> None:
     import calendar
     import hashlib
@@ -716,6 +718,22 @@ def test_calendar_policy_recovers_older_sessions_and_collects_after_openapi_wind
     assert retry_day.isoformat() not in backlog(cfg, clock.now()).to_dict()["due_dates"]
     clock.sleep(15 * 60)
     assert retry_day.isoformat() in backlog(cfg, clock.now()).to_dict()["due_dates"]
+    if publication_transport_failure:
+        with transport(calls, fail=True) as client:
+            failed = run_due(
+                cfg,
+                execute=True,
+                client=client,
+                clock=clock.now,
+                monotonic=lambda: clock.elapsed,
+                sleep=clock.sleep,
+                max_runs=1,
+                through=retry_day,
+            ).to_dict()
+        assert failed["results"][0]["reason"] == "capture_http_or_transport_failure"
+        assert retry_day.isoformat() not in backlog(cfg, clock.now()).to_dict()["due_dates"]
+        clock.sleep(15 * 60)
+        assert retry_day.isoformat() in backlog(cfg, clock.now()).to_dict()["due_dates"]
     with transport(calls) as client:
         result = run_due(
             cfg,

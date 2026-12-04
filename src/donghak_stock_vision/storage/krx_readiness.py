@@ -17,7 +17,6 @@ from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import require, utc
 from donghak_stock_vision.storage import krx_launchd
 from donghak_stock_vision.storage.forward_capture import (
-    PUBLICATION_RECHECK,
     _recurring_state,
     recurring_preview,
 )
@@ -88,7 +87,7 @@ def preflight(config: SchedulerConfig, at: datetime, config_path: Path) -> Froze
             )
         preview = recurring_preview(
             plan,
-            PUBLICATION_RECHECK if state and state["publication_recheck"] else ATTEMPT,
+            (state["retry_attempt"] if state else None) or ATTEMPT,
             config.reference,
             None,
             at,
