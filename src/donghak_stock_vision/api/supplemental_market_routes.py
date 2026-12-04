@@ -12,6 +12,7 @@ from donghak_stock_vision.ai_model_routes import Principal
 from donghak_stock_vision.direction_shadow_routes import research_read_guard
 from donghak_stock_vision.providers.supplemental import PROVIDERS, SOURCE
 from donghak_stock_vision.storage.supplemental_market import (
+    DB,
     bars,
     collection_status,
     compare,
@@ -19,8 +20,10 @@ from donghak_stock_vision.storage.supplemental_market import (
 )
 
 
-def read[Result](operation: Callable[[], Result]) -> Result:
+def read[Result](root: Path, operation: Callable[[], Result]) -> Result:
     try:
+        if not (root / DB).is_file():
+            raise FileNotFoundError
         return operation()
     except (OSError, sqlite3.Error):
         raise HTTPException(503, detail="supplemental_market_unavailable") from None
@@ -43,7 +46,7 @@ def router(
     def quotes(
         ticker: Annotated[str | None, Query(pattern=r"^[0-9]{6}$")] = None,
     ) -> dict[str, Any]:
-        return read(lambda: bars(root, ticker=ticker, latest=True))
+        return read(root, lambda: bars(root, ticker=ticker, latest=True))
 
     @routes.get("/bars")
     def observations(
@@ -57,6 +60,7 @@ def router(
         offset: Annotated[int, Query(ge=0, le=100000)] = 0,
     ) -> dict[str, Any]:
         return read(
+            root,
             lambda: bars(
                 root,
                 ticker=ticker,
@@ -67,16 +71,16 @@ def router(
                 as_of=as_of,
                 limit=limit,
                 offset=offset,
-            )
+            ),
         )
 
     @routes.get("/coverage")
     def ranges() -> list[dict[str, Any]]:
-        return read(lambda: coverage(root))
+        return read(root, lambda: coverage(root))
 
     @routes.get("/collection/status")
     def status() -> dict[str, Any]:
-        return read(lambda: collection_status(root))
+        return read(root, lambda: collection_status(root))
 
     @routes.get("/quality")
     def quality(
@@ -84,6 +88,6 @@ def router(
     ) -> dict[str, Any]:
         if krx_root is None:
             raise HTTPException(503, detail="official_krx_comparison_unavailable")
-        return read(lambda: compare(root, krx_root, ticker=ticker, start=start, end=end))
+        return read(root, lambda: compare(root, krx_root, ticker=ticker, start=start, end=end))
 
     return routes

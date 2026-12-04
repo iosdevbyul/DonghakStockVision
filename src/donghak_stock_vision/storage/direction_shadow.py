@@ -1512,7 +1512,7 @@ def _stream_requests(d: dict[str, Any]) -> list[tuple[str, dict[str, Any], Path,
     return streams
 
 
-def publish_streams(d: dict[str, Any]) -> dict[str, Any]:
+def publish_streams(d: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any]:
     from donghak_stock_vision.models.direction_evaluation import publication, summarize
 
     rows = []
@@ -1522,7 +1522,7 @@ def publish_streams(d: dict[str, Any]) -> dict[str, Any]:
     r12_seen: set[str] = set()
     latest_input = ""
     cohorts: dict[str, int] = {}
-    now = _at(None)
+    now = _at(at)
     for kind, request, journal, head in _stream_requests(d):
         if kind == "legacy_v1_v2":
             from donghak_stock_vision.models.direction_evaluation import legacy_publication
