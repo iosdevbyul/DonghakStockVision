@@ -29,9 +29,11 @@ HYPOTHESES = {
 }
 
 
-def options(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def options(
+    history: list[dict[str, Any]], catalog: tuple[dict[str, Any], ...] = CATALOG
+) -> list[dict[str, Any]]:
     used = {row["candidate"]["id"] for row in history if row.get("candidate") is not None}
-    return [dict(candidate) for candidate in CATALOG if candidate["id"] not in used]
+    return [dict(candidate) for candidate in catalog if candidate["id"] not in used]
 
 
 def citations(history: list[dict[str, Any]], advice: list[dict[str, Any]]) -> dict[str, str]:
@@ -45,9 +47,13 @@ def citations(history: list[dict[str, Any]], advice: list[dict[str, Any]]) -> di
 
 
 def prompt(
-    history: list[dict[str, Any]], advice: list[dict[str, Any]], horizon: int
+    history: list[dict[str, Any]],
+    advice: list[dict[str, Any]],
+    horizon: int,
+    *,
+    catalog: tuple[dict[str, Any], ...] = CATALOG,
 ) -> tuple[str, dict[str, Any]]:
-    candidates = options(history)
+    candidates = options(history, catalog)
     require(bool(candidates), "r11_catalog_exhausted")
     refs = citations(history, advice)
     enums = dict(
@@ -82,7 +88,11 @@ def prompt(
 
 
 def choose(
-    raw: str, history: list[dict[str, Any]], advice: list[dict[str, Any]]
+    raw: str,
+    history: list[dict[str, Any]],
+    advice: list[dict[str, Any]],
+    *,
+    catalog: tuple[dict[str, Any], ...] = CATALOG,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     require(len(raw.encode()) <= 2048, "r11_response_bound")
     value = json.loads(raw)
@@ -96,7 +106,7 @@ def choose(
         and value["evidence"] in refs,
         "r11_invalid_proposal",
     )
-    candidate = next((c for c in options(history) if c["id"] == value["candidate"]), None)
+    candidate = next((c for c in options(history, catalog) if c["id"] == value["candidate"]), None)
     require(candidate is not None, "r11_candidate_not_available")
     assert candidate is not None
     return candidate, dict(

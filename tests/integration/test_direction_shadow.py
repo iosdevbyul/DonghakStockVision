@@ -666,7 +666,7 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from donghak_stock_vision.direction_shadow_routes import DirectionPublication
+    from donghak_stock_vision.direction_shadow_routes import DirectionPublication, R12Prediction
     from donghak_stock_vision.models.direction_evaluation import publication
     from donghak_stock_vision.models.direction_forecast import outcome_experience, performance
     from donghak_stock_vision.storage.shadow_handoff import _r12_rolling_outcomes
@@ -759,6 +759,20 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
         assert earlier["score"] == later["score"]
         assert later["r12Evidence"]["status"] == "EVALUATED"
         assert later["r12Evidence"]["targetDate"] == later["outcomeSessions"][-1]
+        projected = R12Prediction.model_validate(
+            later
+            | dict(
+                outcomeTradingDate=later["outcomeSessions"][-1],
+                upProbability=later["score"],
+                modelVersion=later["modelSha256"],
+                predictedDirection="up" if later["predictedClass"] else "down",
+            )
+        )
+        assert projected.targetTradingDate == later["outcomeSessions"][0]
+        assert projected.outcomeTradingDate == later["outcomeSessions"][-1]
+        assert (projected.targetTradingDate == projected.outcomeTradingDate) == (
+            later["horizon"] == 1
+        )
         assert later["r5Evidence"]["baseClose"] > 0
         experience = outcome_experience(later)
         assert experience is not None
