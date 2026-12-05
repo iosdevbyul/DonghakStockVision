@@ -128,7 +128,10 @@ class Prediction(Strict):
     horizon: Horizon
     ticker: Annotated[str, Field(pattern=r"^\d{6}$")]
     inputTradingDate: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
-    targetTradingDate: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
+    targetTradingDate: Annotated[
+        str,
+        Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="First outcome session."),
+    ]
     outcomeSessions: list[str]
     createdAt: str
     featureVersion: Literal["causal_daily_closed_observed_periods_v2", "ohlcv_value_v1"]
@@ -264,6 +267,37 @@ class Prediction(Strict):
             r.evaluatedAt is not None and not timestamp(self.createdAt) < timestamp(r.evaluatedAt)
         ):
             raise ValueError("direction_r12_evaluation_binding")
+
+
+class R12Prediction(Prediction):
+    outcomeTradingDate: Annotated[
+        str,
+        Field(
+            pattern=r"^\d{4}-\d{2}-\d{2}$", description="Final outcome session used for evaluation."
+        ),
+    ]
+    upProbability: Probability
+    modelVersion: Id
+    predictedDirection: Literal["up", "down"]
+
+    @model_validator(mode="after")
+    def outcome_binding(self) -> "R12Prediction":
+        if (
+            self.r12Evidence is None
+            or self.outcomeTradingDate != self.outcomeSessions[-1]
+            or self.outcomeTradingDate != self.r12Evidence.targetDate
+        ):
+            raise ValueError("direction_r12_final_outcome_date")
+        return self
+
+
+class R12PredictionPage(Strict):
+    schemaVersion: Literal["prospective_direction_read_v1"]
+    items: list[R12Prediction]
+    total: int
+    offset: int
+    limit: int
+    nextOffset: int | None
 
 
 class Relative(Strict):
@@ -550,6 +584,7 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
         return [
             p.model_dump(exclude_unset=True)
             | dict(
+                outcomeTradingDate=p.outcomeSessions[-1],
                 upProbability=p.score,
                 modelVersion=p.modelSha256,
                 predictedDirection="up" if p.predictedClass else "down",
@@ -558,7 +593,12 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
             if p.r12Evidence is not None and p.sourceQuality == "local_provider_capture"
         ]
 
-    @routes.get("/r12", dependencies=[Depends(guard)])
+    @routes.get(
+        "/r12",
+        dependencies=[Depends(guard)],
+        response_model=R12PredictionPage,
+        response_model_exclude_unset=True,
+    )
     def forecasts(
         modelId: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
         ticker: Annotated[str | None, Query(pattern=r"^\d{6}$")] = None,
@@ -685,7 +725,12 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
             pitQualified=False,
         )
 
-    @routes.get("/r12/{prediction_id}", dependencies=[Depends(guard)])
+    @routes.get(
+        "/r12/{prediction_id}",
+        dependencies=[Depends(guard)],
+        response_model=R12Prediction,
+        response_model_exclude_unset=True,
+    )
     def forecast_evaluation(prediction_id: str) -> dict[str, Any]:
         row = next((r for r in r12_rows() if r["predictionId"] == prediction_id), None)
         if row is None:
