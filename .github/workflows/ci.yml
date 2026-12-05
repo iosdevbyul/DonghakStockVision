@@ -33,7 +33,9 @@ jobs:
         run: mypy
       # Catch preflight regressions before the expensive full offline suite.
       - name: Fast remediation preflight tests
-        run: pytest -q tests/test_ci_remediation_preflight.py
+        run: |
+          pytest -q tests/test_ci_remediation_preflight.py \
+            tests/api/test_app.py::test_health_does_not_require_research_snapshot
       - name: Offline tests
         run: pytest --durations=30 --durations-min=1.0
       - name: Build
