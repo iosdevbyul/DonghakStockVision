@@ -26,6 +26,36 @@ def add_commands(sub: Any) -> None:
             p.add_argument("--offset", type=int, default=0)
             p.add_argument("--limit", type=int, default=20)
 
+    adaptive = actions.add_parser("adaptive")
+    research = adaptive.add_subparsers(dest="adaptive_action", required=True)
+    for name in ("inspect", "plan", "run", "resume", "report", "memory"):
+        p = research.add_parser(name)
+        if name in ("inspect", "plan"):
+            p.add_argument("--request", type=Path, required=True)
+            p.add_argument("--request-pin", type=Path, required=True)
+        if name != "inspect":
+            p.add_argument("--root", type=Path, required=True)
+            p.add_argument("--plan-pin", type=Path, required=True)
+        if name in ("run", "resume"):
+            p.add_argument("--seconds", type=int, default=240)
+            p.add_argument("--until")
+        if name == "memory":
+            p.add_argument("--horizon", type=int, choices=(1, 5))
+            p.add_argument(
+                "--kind",
+                choices=(
+                    "forecast",
+                    "experience",
+                    "fit_started",
+                    "selection",
+                    "champion",
+                    "round",
+                ),
+                default="experience",
+            )
+            p.add_argument("--offset", type=int, default=0)
+            p.add_argument("--limit", type=int, default=20)
+
 
 def run(args: argparse.Namespace) -> int:
     from donghak_stock_vision.backtest.data import FrozenJSON
@@ -35,7 +65,38 @@ def run(args: argparse.Namespace) -> int:
     from donghak_stock_vision.storage.experience_replay_source import prepare, stage
     from donghak_stock_vision.storage.krx_backfill import read_pin
 
-    if args.action in ("inspect", "plan"):
+    if args.action == "adaptive":
+        from donghak_stock_vision.storage import adaptive_experience_plan as plans
+        from donghak_stock_vision.storage.adaptive_experience import run as adaptive_run
+        from donghak_stock_vision.storage.adaptive_experience_report import report
+        from donghak_stock_vision.storage.adaptive_experience_source import inspect, pinned_document
+
+        if args.adaptive_action in ("inspect", "plan"):
+            adaptive_request = pinned_document(args.request, read_pin(args.request_pin), 64 * 1024)
+            output = (
+                plans.inventory(*inspect(adaptive_request))
+                if args.adaptive_action == "inspect"
+                else plans.stage(adaptive_request, args.root, args.plan_pin)
+            )
+        elif args.adaptive_action in ("run", "resume"):
+            output = adaptive_run(args.root, args.plan_pin, args.seconds, args.until)
+        else:
+            plan, pin = plans.load(args.root, args.plan_pin)
+            with journal(args.root, pin) as log:
+                plans.verify_receipt(args.plan_pin, log)
+                if args.adaptive_action == "report":
+                    output = report(log, plan)
+                else:
+                    require(0 <= args.offset and 1 <= args.limit <= 100, "r15_memory_page")
+                    records = [
+                        dict(id=key, **row)
+                        for key, row in log.get(args.kind).items()
+                        if args.horizon is None or row["horizon"] == args.horizon
+                    ]
+                    output = dict(
+                        total=len(records), items=records[args.offset : args.offset + args.limit]
+                    )
+    elif args.action in ("inspect", "plan"):
         require(
             args.request.is_file() and args.request.stat().st_size <= 64 * 1024, "r14_request_bound"
         )

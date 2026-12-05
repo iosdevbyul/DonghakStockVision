@@ -1,5 +1,6 @@
 """Conditional labels and one common chronological panel split."""
 
+import math
 from collections import Counter
 from dataclasses import asdict
 from datetime import date, datetime, time
@@ -208,7 +209,7 @@ def requirements(
     return {"required": asdict(minimums), "actual": actual, "failures": failures}
 
 
-def sample_weights(samples: list[Sample]) -> list[float]:
+def sample_weights(samples: list[Sample], *, factors: list[float] | None = None) -> list[float]:
     """Mean uniqueness on actual label sessions, not calendar days or endpoints."""
     date_counts = Counter(s.anchor_at.astimezone(SEOUL).date() for s in samples)
     concurrency = Counter((s.ticker, d) for s in samples for d in s.label_sessions)
@@ -219,5 +220,9 @@ def sample_weights(samples: list[Sample]) -> list[float]:
         unique = sum(1 / concurrency[(sample.ticker, d)] for d in sample.label_sessions)
         unique /= len(sample.label_sessions)
         weights.append(unique / date_counts[sample.anchor_at.astimezone(SEOUL).date()])
+    if factors is not None:
+        if len(factors) != len(weights) or any(not math.isfinite(v) or v <= 0 for v in factors):
+            raise AnalysisError("invalid_sample_weight_factors")
+        weights = [w * factor for w, factor in zip(weights, factors, strict=True)]
     total = sum(weights)
     return [w * len(weights) / total for w in weights]
