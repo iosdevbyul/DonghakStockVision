@@ -184,7 +184,7 @@ def advise(log: Journal, data: dict[str, Any], rows: list[dict[str, Any]], day: 
     )
 
 
-def released(log: Journal, prices: Prices, key: str, day: str) -> None:
+def released(log: Journal, prices: Prices, key: str, day: str, *, detailed: bool = False) -> None:
     f = log.sealed_forecast(key)
     bars = prices.outcome(log, key, day)
     expected = [f["entry"], *f["outcome_sessions"]]
@@ -226,6 +226,12 @@ def released(log: Journal, prices: Prices, key: str, day: str) -> None:
             for name, score in f["scores"].items()
         },
     )
+    if detailed and not valid:
+        result["reason"] = (
+            "missing_price_session"
+            if [b.trading_date.isoformat() for b in bars] != expected
+            else "zero_volume_no_trade"
+        )
     result["evaluation_id"] = digest([log.plan, key, f["seal"], result["available_day"]])
     log.append("experience", key, result)
 
