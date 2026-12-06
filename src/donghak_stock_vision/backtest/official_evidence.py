@@ -17,6 +17,7 @@ HOLIDAY_LABELS = {
     "\uad11\ubcf5\uc808": "liberation_day",
     "\ucd94\uc11d\uc804\ub0a0": "chuseok_eve",
     "\ucd94\uc11d": "chuseok",
+    "\ucd94\uc11d \ub300\uccb4 \uacf5\ud734\uc77c": "source_label_substitute_holiday",
     "\ucd94\uc11d\uc775\uc77c": "chuseok_following_day",
     "\ub300\uccb4\uacf5\ud734\uc77c": "source_label_substitute_holiday",
     "\ub300\uccb4\ud734\uc77c": "source_label_substitute_holiday",

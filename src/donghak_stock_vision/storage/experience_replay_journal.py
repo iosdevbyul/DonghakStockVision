@@ -116,6 +116,18 @@ class Prices:
                 )
             ]
 
+    def session(self, day: str, tickers: list[str]) -> dict[str, DailyBar]:
+        require(bool(tickers) and len(tickers) <= 40, "replay_session_ticker_bound")
+        slots = ",".join("?" for _ in tickers)
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            return {
+                str(ticker): DailyBar.from_dict(FrozenJSON(raw).to_dict())
+                for ticker, raw in db.execute(
+                    f"SELECT ticker,value FROM bars WHERE day=? AND ticker IN ({slots})",
+                    (day, *tickers),
+                )
+            }
+
     def inputs(self, ticker: str, days: list[str]) -> list[DailyBar]:
         rows = self._rows(ticker, days[0], days[-1])
         require(
