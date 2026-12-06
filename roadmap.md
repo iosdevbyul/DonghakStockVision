@@ -53,6 +53,7 @@ Stages cannot be changed without explicit user approval. R5 can accumulate in pa
 | R6 supervised pilot | 4 new fits, 4 development evaluations, 1 exact checkpoint resume, 2 changed follow-up selections, 0 qualifying improvements. 65.28s across three supervised windows, maximum RSS 273,912 KiB. |
 | R6 approved execution (#260) | 12 fits and evaluations, 0 exact cache, 9/10 later-result choice changes, 0 qualified improvements, 190.25s wall (49.75s remaining). All 12 retained Legacy. |
 | KRX one-shot recovery | 2026-11-20 KOSPI session recovered on 2026-11-27, +935 rows (32 → 33 sessions, 30,046 → 30,981 rows). |
+| R16 signal discovery | 16 fits, 2 Gemma calls, 8 previously approved evaluation tickers. On 353 disjoint H1 rows, the new-only model got 200 correct vs RF Legacy’s 166. On 161 disjoint H5 rows its AP was .5659 vs RF’s .6009. The preregistered selected model missed the FPR gate in both horizons. Exposed development evidence. [R16 results](docs/r16-predictive-signal-discovery-market-generalization.md) |
 | Repeated model improvement and independent future generalization | Not established |
 | #250 Shadow and R5 initial validation | R5 verified 30,046 stored operational rows across 32 sessions through 2026-11-19. Three research checkpoints registered. Eight separate legacy pending and 10 historical replays (5 evaluated, 5 pending). New forecasts, outcomes and independently qualified anchors were zero. |
 | Phase D inference cost | Compact 403.59s vs Verified 1112.30s across six calls each; not quality superiority |

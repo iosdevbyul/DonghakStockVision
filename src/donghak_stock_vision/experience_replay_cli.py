@@ -56,6 +56,20 @@ def add_commands(sub: Any) -> None:
             p.add_argument("--offset", type=int, default=0)
             p.add_argument("--limit", type=int, default=20)
 
+    signals = actions.add_parser("signals")
+    signal_actions = signals.add_subparsers(dest="signal_action", required=True)
+    for name in ("inspect", "plan", "run", "resume", "report"):
+        p = signal_actions.add_parser(name)
+        if name in ("inspect", "plan"):
+            p.add_argument("--request", type=Path, required=True)
+            p.add_argument("--request-pin", type=Path, required=True)
+        if name != "inspect":
+            p.add_argument("--root", type=Path, required=True)
+            p.add_argument("--plan-pin", type=Path, required=True)
+        if name in ("run", "resume"):
+            p.add_argument("--seconds", type=int, default=240)
+            p.add_argument("--until")
+
 
 def run(args: argparse.Namespace) -> int:
     from donghak_stock_vision.backtest.data import FrozenJSON
@@ -65,7 +79,30 @@ def run(args: argparse.Namespace) -> int:
     from donghak_stock_vision.storage.experience_replay_source import prepare, stage
     from donghak_stock_vision.storage.krx_backfill import read_pin
 
-    if args.action == "adaptive":
+    if args.action == "signals":
+        from donghak_stock_vision.storage import signal_discovery_source as discovery
+        from donghak_stock_vision.storage.adaptive_experience_plan import verify_receipt
+        from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
+        from donghak_stock_vision.storage.signal_discovery_replay import run as run_signals
+        from donghak_stock_vision.storage.signal_discovery_report import report as signal_report
+
+        if args.signal_action in ("inspect", "plan"):
+            signal_request = pinned_document(args.request, read_pin(args.request_pin), 64 * 1024)
+            if args.signal_action == "inspect":
+                signal_plan, _, _ = discovery.inspect(signal_request)
+                output = dict(
+                    inventory=signal_plan["inventory"], training_rows=signal_plan["training_rows"]
+                )
+            else:
+                output = discovery.stage(signal_request, args.root, args.plan_pin)
+        elif args.signal_action in ("run", "resume"):
+            output = run_signals(args.root, args.plan_pin, args.seconds, args.until)
+        else:
+            signal_plan, signal_pin = discovery.load(args.root, args.plan_pin)
+            with journal(args.root, signal_pin) as log:
+                verify_receipt(args.plan_pin, log)
+                output = signal_report(log, signal_plan)
+    elif args.action == "adaptive":
         from donghak_stock_vision.storage import adaptive_experience_plan as plans
         from donghak_stock_vision.storage.adaptive_experience import run as adaptive_run
         from donghak_stock_vision.storage.adaptive_experience_report import report
