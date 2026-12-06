@@ -32,7 +32,7 @@ class Candidate:
     def __post_init__(self) -> None:
         if (
             not self.name
-            or (self.family == "linear" and self.value not in (0.1, 1.0, 10.0))
+            or (self.family == "linear" and self.value not in (0.01, 0.1, 1.0, 10.0))
             or (self.family == "hist_gradient_boosting" and self.value not in (7, 15))
             or (self.family == "random_forest" and self.value not in (3, 6))
             or self.family not in ("linear", "hist_gradient_boosting", "random_forest")
@@ -134,13 +134,23 @@ def purged_fold(
 
 
 def fit_candidate(
-    candidate: Candidate, samples: list[Sample], *, feature_names: list[str] | None = None
+    candidate: Candidate,
+    samples: list[Sample],
+    *,
+    feature_names: list[str] | None = None,
+    weight_factors: list[float] | None = None,
 ) -> Any:
     if {s.label for s in samples} != {0, 1}:
         raise AnalysisError("two_classes_required")
     options = candidate.parameters or {}
     if candidate.family == "linear":
-        return fit_linear(samples, candidate.value, feature_names=feature_names, **options)
+        return fit_linear(
+            samples,
+            candidate.value,
+            feature_names=feature_names,
+            weight_factors=weight_factors,
+            **options,
+        )
     import numpy as np
     from sklearn.ensemble import HistGradientBoostingClassifier
     from threadpoolctl import threadpool_limits
@@ -161,7 +171,7 @@ def fit_candidate(
             forest.fit(
                 np.asarray([s.values for s in samples]),
                 np.asarray([s.label for s in samples]),
-                sample_weight=np.asarray(sample_weights(samples)),
+                sample_weight=np.asarray(sample_weights(samples, factors=weight_factors)),
             )
         return forest
 
@@ -182,7 +192,7 @@ def fit_candidate(
         estimator.fit(
             np.asarray([s.values for s in samples]),
             np.asarray([s.label for s in samples]),
-            sample_weight=np.asarray(sample_weights(samples)),
+            sample_weight=np.asarray(sample_weights(samples, factors=weight_factors)),
         )
     return estimator
 

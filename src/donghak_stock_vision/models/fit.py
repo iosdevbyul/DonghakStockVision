@@ -14,6 +14,7 @@ def fit_linear(
     feature_names: list[str] | None = None,
     solver: str = "lbfgs",
     class_weight: str | None = "balanced",
+    weight_factors: list[float] | None = None,
 ) -> dict[str, Any]:
     try:
         import numpy as np
@@ -27,7 +28,7 @@ def fit_linear(
         ) from error
     x = np.asarray([s.values for s in samples], dtype=np.float64)
     y = np.asarray([s.label for s in samples], dtype=np.int64)
-    weights = np.asarray(sample_weights(samples), dtype=np.float64)
+    weights = np.asarray(sample_weights(samples, factors=weight_factors), dtype=np.float64)
     with threadpool_limits(limits=1), warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
         scaler = StandardScaler()
