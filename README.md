@@ -2,17 +2,103 @@
 
 **Language:** English | [한국어](README.ko.md)
 
-A Python engine for collecting, validating, and storing Korean equity prices, volumes, and trading values, with research-oriented market signals and decision simulations. It is designed for independent use by iOS, web, and other applications. The Phase 1 market-data system, Phase 2 conditional-signal research, and Phase 3 virtual research decisions are implemented. **Research results are not approved trading advice or authorized operational inference.**
+A Python research engine for Korean equity direction forecasting and continuous experience-based model research. It collects official market data, computes causal-by-construction historical features, trains machine-learning models, seals predictions before outcomes are revealed, and uses successes and failures to guide subsequent research. Gemma4 proposes bounded research hypotheses; Python performs actual fitting and evaluation.
 
-| Phase | Objective | Status |
+**Status snapshot: 2026-12-06.** R15 is merged; R16 research is available in [PR #277](https://github.com/iosdevbyul/DonghakStockVision/pull/277). Independent future-market superiority is not established. RF Legacy remains the H1/H5 research and prospective shadow champion. No automatic model promotion, trading or investment advice.
+
+## Research architecture
+
+```mermaid
+flowchart TD
+    A[Official KRX data] --> B[Validation and pinned datasets]
+    B --> C[Feature engineering]
+    C --> D[Python model training]
+    D --> E[Historical replay]
+    D --> F[Prospective shadow forecasts]
+    E --> G[Sealed outcomes and evaluation]
+    F --> G
+    G --> H[Experiment and experience memory]
+    H --> I[Bounded Gemma research agent]
+    I --> D
+    G --> J[Read-only Research Lab API]
+    K[TrisLocalAI compute coordinator] -.-> D
+    K -.-> I
+    L[Supplemental prices] --> M[Separate coverage and reconciliation]
+```
+
+## Implemented capabilities
+
+| Area | Evidence and limitations |
+| --- | --- |
+| Market data | Official KRX collection, whole-market ingestion, raw linkage, SQLite storage, validation and recurring collection |
+| Supplemental prices | R13 separate collection and reconciliation; not approved for training |
+| Learning | Random Forest, Logistic Regression, HistGradientBoosting; feature masks, chronological splits, checkpoint provenance |
+| Model research | Soft voting, OOF stacking, calibration, distribution shift, regime-aware ensembles |
+| Research agent | Local Gemma4 via Ollama and TrisLocalAI; validated structured proposals, experiment memory, bounded execution |
+| Historical replay | R14 sealed predictions, delayed outcome release, matured experiences, actual refits and resume |
+| Adaptive learning | R15 historical-plus-experience training, failure weights, matched-budget control/experience comparison |
+| Signal discovery | R16 adds 11 features; pending integration via PR #277 at this snapshot |
+| Prospective validation | R12 H1/H5 shadow predictions; first eight sealed, pending at the last verified publication |
+| API | Read-only market data and research endpoints, including R12 forecasts; no trading authorization |
+| Continuous research | Bounded execution and recovery demonstrated; unattended 24/7 research not activated |
+
+## Data and experiment evidence
+
+| Inventory / study | Recorded scope |
+| --- | --- |
+| Historical KRX inventory (previous verified snapshot) | 1,099,255 observations; 993 symbols; 1,160 sessions; 2022-01-03–2026-10-01 |
+| R13 supplemental inventory | 10,178 daily bars across six symbols; 2,466 overlapping KRX bars matched |
+| R16 study | 32 training symbols, 8 selection symbols, 8 separate fixed-evaluation symbols |
+| R16 features | 46 existing diagnostic features + 11 new features; model masks use subsets |
+
+Inventory is not synonymous with eligible training data. The approved research scope, source provenance and collection timing are checked separately. Raw prices, credentials and private journals are not distributed in Git.
+
+## Research milestones
+
+| Stage | Research focus | Outcome |
 | --- | --- | --- |
-| 1 | Bootstrap, collect, validate, and store market data | Implemented; live KRX verification requires approved API access |
-| 2 | Research upward/downward signals | Implemented; live-market performance and operational PIT verification incomplete |
-| 3 | Buy/hold/sell/wait decisions | Research-only virtual decisions; operational execution blocked |
-| 4 | Backtesting and paper trading | Research backtesting components exist; no fully validated operational system |
-| 5 | Continuous operation | Not an authorized always-on trading service |
+| R1–R4 | Prediction audit, failure feedback, predictive models, autonomous strategy | Real historical studies; no stable superiority established |
+| R5–R7 | Independent validation, supervised research, Research Lab visibility | Partial validation and bounded pilots; API foundation |
+| R8–R11 | OOF stacking, calibration, adaptive ensembles, research agent | No qualified replacement of RF Legacy |
+| R12–R13 | Prospective forecasts and multiple data sources | First 8 prospective records; separate supplemental source |
+| [R14](docs/r14-historical-replay-experience-learning.md) | Historical replay and experience learning | 1,142 predictions, 4 final-run fits; no improvement |
+| [R15](docs/r15-failure-driven-adaptive-experience-learning.md) | Failure-driven adaptive learning | 483 predictions, 18 fits; no improvement |
+| [R16](https://github.com/iosdevbyul/DonghakStockVision/pull/277) | Predictive signal discovery and generalization | 2,262 fixed predictions, 16 fits; H1 new-only candidate merits confirmation |
 
-The repository retains legacy root-level Python/JSON experiments and models. They are **legacy artifacts** and are not imported or executed by the 2.0 package. Installation, linting, and build targets use `src/` and `tests/`; legacy targets, strategies, and models were not reused. Additional PIT, provenance, governance, and backtesting contracts can exist without implying production readiness.
+R14–R16 total 3,887 prediction/evaluation records and 38 fits across the reported final runs; R16 additionally evaluated 1,168 selection records. Historical samples overlap across studies; these are not independent observations.
+
+## Latest research result: R16
+
+Fixed development evaluation, 2025-09-01–2026-06-18, with eight symbols excluded from fixed-model training. Same-row comparisons:
+
+| Horizon | Model | Binary rows | Accuracy | BA | AP | Brier | FPR |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| H1 | RF Legacy | 1,020 | 49.41% | 48.97% | .4584 | .2505 | 40.30% |
+| H1 | New-only RF | 1,020 | 52.25% | 51.58% | .5084 | .2492 | 32.02% |
+| H5 | RF Legacy | 1,091 | 49.50% | 49.53% | .5157 | .2499 | 48.60% |
+| H5 | New-only RF | 1,091 | 52.89% | 52.90% | .5800 | .2480 | 46.36% |
+
+H1 new-only correctly classified 200/353 nonoverlapping-anchor rows versus 166/353 for RF Legacy (53 dates). H1 Always Down achieved 52.06% on the full binary sample. H5 nonoverlapping AP was worse (.5659 vs .6009). Both preregistered selected candidates failed FPR gates; experience augmentation increased FPR in both horizons. The new-only H1 finding is exploratory, not independent validation or a promotion decision.
+
+## Prediction contract
+
+R12–R16 direction forecasts use input session T, entry at the following session's close, and outcome at the H1/H5-th session after entry. Returns within ±20 basis points (inclusive) are neutral. The default binary score threshold is 0.5; scores are not guaranteed calibrated probabilities. Outcomes are released only after eligible maturity. Missing and nontrading observations are recorded separately. Historical replay uses simulated release times and does not establish strict point-in-time qualification.
+
+## Proposed next research (not an approved execution schedule)
+
+- **R17 — Signal confirmation and prospective challenger:** freeze the H1 new-only recipe, confirm in eligible distinct evidence, verify peer-feature availability and compare separate forward shadow predictions against RF Legacy.
+- **R18 — Experience learning optimization:** isolate weighting, class balance and distribution-shift effects without reusing evaluation outcomes for selection.
+- **R19 — Continuous autonomous research:** meaningful bounded repeated research and stability/recovery; separately approved activation.
+- **R20 — Independent prospective validation:** accumulate immutable future forecasts and evaluate after maturity; can progress in parallel.
+- **R21–R23 — Expansion, investment-strategy research and continuous integration:** conditional on evidence, rights and user approval; no automatic trading.
+
+See [official research roadmap](roadmap.md) and [agent rules](AGENTS.md) for approved scope. These proposed follow-ups do not supersede those contracts.
+
+## Usage and technical reference
+
+The following original Phase 1–4 documentation remains useful for installation and the earlier conditional-reversal / virtual-decision workflows. Those workflows have different label and execution contracts from the R12+ direction-shadow research.
+
+Legacy root-level Python/JSON experiments remain preserved and are not imported or executed by the package. Installation and validation target `src/` and `tests/`.
 
 ## Installation
 
@@ -44,7 +130,7 @@ Exit codes: 0 for success, 1 for partial collection failures or integrity failur
 
 ## KRX configuration and collection
 
-The default source is the official **KRX Open API**. The original Phase 1 live test was not verified without an approved API key and API permissions. No automatic fallback to unofficial sites or synthetic data occurs.
+The default source is the official **KRX Open API**. The initial Phase 1 live test was incomplete; later approved KRX collection and real-data studies have been performed. New installations still require their own authorized credentials. No automatic fallback to unofficial sites or synthetic data occurs.
 
 1. Obtain an approved API key via the [KRX API guide](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO003.jsp).
 2. Apply for the relevant daily stock-market API for each market.
@@ -223,7 +309,7 @@ Run a standalone Docker Compose stack with Prometheus and Grafana OSS. It curren
 
 ## Read-only web API
 
-An optional FastAPI transport is available behind the `api` extra. It serves a validated immutable research snapshot and does not run inference, signals, evidence collection, or backtests.
+An optional FastAPI transport is available behind the `api` extra. The original snapshot transport serves validated immutable research snapshots. Later read-only R12/R13 publications add forecast and market-data views; the snapshot export itself does not run inference or backtests.
 
 ```bash
 python -m pip install -e '.[api]'
