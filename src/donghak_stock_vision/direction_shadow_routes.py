@@ -1,6 +1,7 @@
 """Approved sanitized publication; authenticated clients never open a journal."""
 
 import hashlib
+import json
 import re
 from collections.abc import Callable
 from datetime import date, datetime
@@ -9,6 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Path as PathParam
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -390,13 +392,57 @@ class Publication(Strict):
 
 
 class DirectionPublication:
-    def __init__(self, path: Path, expected_sha256: str, *, r12_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        expected_sha256: str,
+        *,
+        r12_root: Path | None = None,
+        challenger_path: Path | None = None,
+        challenger_sha: str | None = None,
+    ) -> None:
         self.path = path
         self.expected = expected_sha256
         self.r12_root = r12_root
+        if (challenger_path is None) != (challenger_sha is None):
+            raise ValueError("r17_publication_pin_required")
+        self.challenger_path, self.challenger_sha = challenger_path, challenger_sha
+        if challenger_path is not None:
+            self.read_challenger()
         self.read()
         if r12_root is not None:
             self.read_r12()
+
+    def read_challenger(self) -> dict[str, Any]:
+        path = self.challenger_path
+        if path is None:
+            raise ValueError("r17_publication_not_configured")
+        try:
+            if (
+                not path.is_absolute()
+                or path.resolve() != path
+                or path.stat().st_nlink != 1
+                or path.stat().st_mode & 0o077
+                or not 0 < path.stat().st_size <= 4 * 1024**2
+            ):
+                raise ValueError("r17_publication_bound")
+            body = path.read_bytes()
+            if hashlib.sha256(body).hexdigest() != self.challenger_sha:
+                raise ValueError("r17_publication_pin")
+            value: dict[str, Any] = json.loads(body)
+            predictions = value["predictions"]
+            if (
+                value["version"] != "r17_h1_prospective_challenger_v1"
+                or value["prediction_scope"] != "actual_future_research_challenger"
+                or value["performance_approved"] is not False
+                or not isinstance(predictions, list)
+                or len({p["prediction_id"] for p in predictions}) != len(predictions)
+                or (value["readiness"] is not None and value["readiness"]["isolated_preview"])
+            ):
+                raise ValueError("r17_publication_contract")
+            return value
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            raise ValueError("r17_publication_unavailable") from error
 
     def read(self) -> Publication:
         return self._read(self.path, self.expected)
@@ -579,6 +625,34 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
         limit: Annotated[int, Query(ge=1, le=100)] = 25,
     ) -> dict[str, Any]:
         return page([m.model_dump() for m in read().comparisons], offset, limit)
+
+    def challenger() -> dict[str, Any]:
+        if reader.challenger_path is None:
+            raise HTTPException(404, detail={"code": "r17_publication_not_configured"})
+        try:
+            return reader.read_challenger()
+        except ValueError:
+            raise HTTPException(503, detail={"code": "r17_publication_unavailable"}) from None
+
+    @routes.get("/r17", dependencies=[Depends(guard)])
+    def challenger_predictions(
+        offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        evidence = challenger()
+        rows = evidence.pop("predictions")
+        return evidence | dict(
+            total=len(rows), offset=offset, limit=limit, predictions=rows[offset : offset + limit]
+        )
+
+    @routes.get("/r17/{prediction_id}", dependencies=[Depends(guard)])
+    def challenger_prediction(
+        prediction_id: Annotated[str, PathParam(pattern=r"^[a-f0-9]{64}$")],
+    ) -> dict[str, Any]:
+        for row in challenger()["predictions"]:
+            if row["prediction_id"] == prediction_id:
+                return dict(row)
+        raise HTTPException(404, detail={"code": "r17_prediction_not_found"})
 
     def r12_rows(publication: Publication | None = None) -> list[dict[str, Any]]:
         return [

@@ -69,6 +69,8 @@ def parser() -> argparse.ArgumentParser:
         "--r12-publication-root", type=Path, help="private R12 journal publication directory"
     )
     result.add_argument("--direction-read-token-env")
+    result.add_argument("--challenger-publication", type=Path)
+    result.add_argument("--challenger-publication-sha256")
     result.add_argument("--supplemental-market-root", type=Path)
     result.add_argument("--supplemental-krx-root", type=Path)
     result.add_argument("--supplemental-read-token-env")
@@ -129,6 +131,8 @@ def main(argv: list[str] | None = None) -> None:
             args.direction_publication_sha256,
             args.direction_read_token_env,
             args.r12_publication_root,
+            args.challenger_publication,
+            args.challenger_publication_sha256,
             args.direction_only,
         )
     ):
@@ -150,6 +154,8 @@ def main(argv: list[str] | None = None) -> None:
                 args.direction_publication,
                 args.direction_publication_sha256,
                 r12_root=args.r12_publication_root,
+                challenger_path=args.challenger_publication,
+                challenger_sha=args.challenger_publication_sha256,
             )
             direction_authorize = ScopedBearerAuthority(
                 [

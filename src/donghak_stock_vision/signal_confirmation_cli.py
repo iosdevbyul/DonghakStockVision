@@ -1,0 +1,93 @@
+"""Explicit, offline R17 study and manual research Challenger commands."""
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from donghak_stock_vision.backtest.validation import require
+from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
+from donghak_stock_vision.storage.krx_backfill import read_pin
+
+
+def add_commands(sub: Any) -> None:
+    study = sub.add_parser("signal-confirmation").add_subparsers(dest="action", required=True)
+    for name in ("plan", "run", "report"):
+        parser = study.add_parser(name)
+        _scope(parser)
+        if name == "plan":
+            _request_options(parser)
+        if name == "run":
+            parser.add_argument("--seconds", type=int, default=240)
+
+    forward = sub.add_parser("research-challenger").add_subparsers(dest="action", required=True)
+    for name in ("register", "readiness", "preview", "record", "resolve", "report", "publish"):
+        parser = forward.add_parser(name)
+        _scope(parser)
+        if name != "report":
+            _request_options(parser, optional=name == "publish")
+        if name == "register":
+            parser.add_argument("--study", type=Path, required=True)
+            parser.add_argument("--study-pin", type=Path, required=True)
+            parser.add_argument("--r12-root", type=Path, required=True)
+        if name in ("record", "resolve"):
+            parser.add_argument("--r12-journal", type=Path, required=True)
+            parser.add_argument("--r12-head-pin", type=Path, required=True)
+        if name == "publish":
+            parser.add_argument("--output", type=Path, required=True)
+
+
+def _scope(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--plan-pin", type=Path, required=True)
+
+
+def _request_options(parser: argparse.ArgumentParser, *, optional: bool = False) -> None:
+    parser.add_argument("--request", type=Path, required=not optional)
+    parser.add_argument("--request-pin", type=Path, required=not optional)
+
+
+def _request(args: argparse.Namespace) -> dict[str, Any]:
+    return pinned_document(args.request, read_pin(args.request_pin), 128 * 1024)
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.command == "signal-confirmation":
+        from donghak_stock_vision.storage import adaptive_experience_plan as custody
+        from donghak_stock_vision.storage import signal_confirmation as study
+        from donghak_stock_vision.storage import signal_confirmation_source as source
+        from donghak_stock_vision.storage.experience_replay_journal import journal
+
+        if args.action == "plan":
+            result = source.prepare(_request(args), args.root, args.plan_pin)
+        elif args.action == "run":
+            result = study.run(args.root, args.plan_pin, args.seconds)
+        else:
+            plan, identity = source.checked(args.root, args.plan_pin)
+            with journal(args.root, identity) as store:
+                custody.verify_receipt(args.plan_pin, store)
+                result = study.report(store, plan)
+    else:
+        result = _challenger(args)
+    print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+    return 0
+
+
+def _challenger(args: argparse.Namespace) -> dict[str, Any]:
+    from donghak_stock_vision.storage import challenger_shadow as challenger
+
+    if args.action == "register":
+        return challenger.register(
+            args.root, args.plan_pin, args.study, args.study_pin, args.r12_root, _request(args)
+        )
+    if args.action in ("record", "resolve"):
+        action = challenger.record if args.action == "record" else challenger.resolve
+        return action(args.root, args.plan_pin, _request(args), args.r12_journal, args.r12_head_pin)
+    if args.action == "report":
+        return challenger.report(args.root, args.plan_pin)
+    config, _ = challenger.configuration(args.root, args.plan_pin)
+    if args.action == "publish":
+        require(bool(args.request) == bool(args.request_pin), "r17_request_and_pin_required")
+        status = challenger.readiness(config, _request(args)) if args.request else None
+        return challenger.publish(args.root, args.plan_pin, args.output, status)
+    return challenger.readiness(config, _request(args), forecast=args.action == "preview")
