@@ -139,9 +139,16 @@ def fit_candidate(
     *,
     feature_names: list[str] | None = None,
     weight_factors: list[float] | None = None,
+    seed: int = 42,
 ) -> Any:
     if {s.label for s in samples} != {0, 1}:
         raise AnalysisError("two_classes_required")
+    if (
+        type(seed) is not int
+        or not 0 <= seed < 2**32
+        or (seed != 42 and candidate.family != "random_forest")
+    ):
+        raise AnalysisError("invalid_research_seed")
     options = candidate.parameters or {}
     if candidate.family == "linear":
         return fit_linear(
@@ -165,7 +172,7 @@ def fit_candidate(
             max_features=options.get("max_features", "sqrt"),
             class_weight="balanced",
             n_jobs=1,
-            random_state=42,
+            random_state=seed,
         )
         with threadpool_limits(limits=1):
             forest.fit(
