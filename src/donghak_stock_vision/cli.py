@@ -65,6 +65,9 @@ def parser() -> argparse.ArgumentParser:
     from donghak_stock_vision.experience_replay_cli import add_commands as add_experience_replay
 
     add_experience_replay(sub)
+    from donghak_stock_vision.signal_confirmation_cli import add_commands as add_confirmation
+
+    add_confirmation(sub)
     from donghak_stock_vision.autonomous_cli import add_commands as add_autonomous
 
     add_autonomous(sub)
@@ -127,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
             "shadow-prediction",
             "direction-shadow",
             "experience-replay",
+            "signal-confirmation",
+            "research-challenger",
         )
         and not offline_real_training
         and not (args.command == "krx-scheduler" and args.action == "availability")
@@ -190,6 +195,12 @@ def main(argv: list[str] | None = None) -> int:
             from donghak_stock_vision.autonomous_cli import run_command
 
             return run_command(args)
+        if args.command in ("signal-confirmation", "research-challenger"):
+            from donghak_stock_vision.signal_confirmation_cli import run as run_confirmation
+
+            if args.db is not None:
+                raise ValueError("r17_uses_explicit_sources")
+            return run_confirmation(args)
         if args.command == "experience-replay":
             from donghak_stock_vision.experience_replay_cli import run as run_experience_replay
 
