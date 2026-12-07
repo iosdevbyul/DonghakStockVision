@@ -106,7 +106,13 @@ def summarize(log: Journal, plan: dict[str, Any]) -> dict[str, Any]:
     tickers = {
         ticker for r in log.get("diagnostic").values() for ticker in r["concentration"]["ticker"]
     }
-    outcomes = [r | dict(epoch=forecasts[k]["epoch"]) for k, r in log.get("experience").items()]
+    outcomes = []
+    for key, row in log.get("experience").items():
+        forecast = forecasts[key]
+        regimes = row["regimes"]
+        if forecast["features"][6] <= -0.6931471805599453:
+            regimes = [*regimes[:2], "volume_contraction"]
+        outcomes.append(row | dict(epoch=forecast["epoch"], regimes=regimes))
     phases = {}
     for h, epochs in plan["design"]["epochs"].items():
         rows = [r for r in outcomes if r["horizon"] == int(h)]

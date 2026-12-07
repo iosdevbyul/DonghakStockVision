@@ -167,10 +167,14 @@ def weighted(
     if policy != "blend":
         goal = _adjust(effective[n:], prior, recent, evidence, policy)
         original_mass = sum(effective[n:])
-        factors[n:] = [
-            f * original_mass * w / a
-            for f, w, a in zip(factors[n:], goal, effective[n:], strict=True)
-        ]
+        # Preserve the exact blend recipe when a constraint leaves its shares unchanged.
+        if any(
+            abs(w - a / original_mass) > 1e-12 for w, a in zip(goal, effective[n:], strict=True)
+        ):
+            factors[n:] = [
+                f * original_mass * w / a
+                for f, w, a in zip(factors[n:], goal, effective[n:], strict=True)
+            ]
     actual = sample_weights(rows, factors=factors)
     effective = [w * c for w, c in zip(actual, class_multiplier, strict=True)]
     reference = effective[:n]

@@ -120,3 +120,12 @@ def test_chronological_pool_uses_newly_released_results_and_only_matured_prefix(
         assert "new" not in on_release
         _, _, mature = study.experience(new, prior, {ticker}, 1, "2025-11-11", "2025-11-05")
         assert "new" in mature
+
+
+def test_inactive_cap_reuses_the_exact_weight_recipe() -> None:
+    prior, _ = observations(True)
+    recent, evidence = observations(False)
+    _, plain, plain_profile = policy.weighted(prior, recent, evidence, 0.05, "blend")
+    _, capped_factors, capped_profile = policy.weighted(prior, recent, evidence, 0.05, "date_cap")
+    assert max(plain_profile["concentration"]["date"].values()) < policy.CAPS["date"]
+    assert capped_factors == plain and capped_profile == plain_profile

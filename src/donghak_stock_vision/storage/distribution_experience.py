@@ -288,8 +288,22 @@ def fit(
         if key not in log.get("fit_rejected"):
             log.append("fit_rejected", key, dict(reason="r18_experience_ess"))
         return True
-    if key not in log.get("recipe"):
-        weights = sample_weights(rows, factors=factors)
+    input_pin = digest(sample_weights(rows, factors=factors))
+    contract = digest(
+        [
+            model["model_id"],
+            model["training_sample_sha"],
+            model["candidate"],
+            model["versions"],
+            signal.VERSION,
+            list(GROUPS),
+            42,
+            ids,
+            input_pin,
+        ]
+    )
+    recipes = log.get("recipe")
+    if key not in recipes:
         log.append(
             "recipe",
             key,
@@ -302,11 +316,28 @@ def fit(
                 experience_ids=ids,
                 experience_factors=factors[len(bank) :],
                 prior_factors_sha=digest(factors[: len(bank)]),
-                input_weights_sha=digest(weights),
+                input_weights_sha=input_pin,
+                fit_contract=contract,
                 weight_profile=profile,
                 chronologically_mature=True,
                 at=clock(),
             ),
+        )
+    require(log.get("recipe")[key]["fit_contract"] == contract, "r18_resumed_fit_recipe")
+    same = next(
+        (
+            (trial, reference)
+            for trial, reference in log.get("fit").items()
+            if recipes[trial].get("fit_contract") == contract
+        ),
+        None,
+    )
+    if same is not None:
+        trial, reference = same
+        cached = {k: v for k, v in reference.items() if k != "seal"} | dict(
+            cached=True,
+            elapsed=0.0,
+            reused_trial=trial,
         )
     if cached:
         model_at(model, cached)
