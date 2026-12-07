@@ -20,6 +20,17 @@ def add_commands(sub: Any) -> None:
         if name == "run":
             parser.add_argument("--seconds", type=int, default=240)
 
+    distribution = sub.add_parser("experience-distribution").add_subparsers(
+        dest="action", required=True
+    )
+    for name in ("plan", "run", "report"):
+        parser = distribution.add_parser(name)
+        _scope(parser)
+        if name == "plan":
+            _request_options(parser)
+        if name == "run":
+            parser.add_argument("--seconds", type=int, default=240)
+
     forward = sub.add_parser("research-challenger").add_subparsers(dest="action", required=True)
     for name in ("register", "readiness", "preview", "record", "resolve", "report", "publish"):
         parser = forward.add_parser(name)
@@ -67,6 +78,15 @@ def run(args: argparse.Namespace) -> int:
             with journal(args.root, identity) as store:
                 custody.verify_receipt(args.plan_pin, store)
                 result = study.report(store, plan)
+    elif args.command == "experience-distribution":
+        from donghak_stock_vision.storage import distribution_experience as distribution
+
+        if args.action == "plan":
+            result = distribution.register(_request(args), args.root, args.plan_pin)
+        elif args.action == "run":
+            result = distribution.run(args.root, args.plan_pin, args.seconds)
+        else:
+            result = distribution.report(args.root, args.plan_pin)
     else:
         result = _challenger(args)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
