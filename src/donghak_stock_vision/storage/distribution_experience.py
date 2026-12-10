@@ -4,6 +4,8 @@ import hashlib
 import os
 import time
 from collections import Counter, defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -248,6 +250,33 @@ def model_at(model: dict[str, Any], ref: dict[str, Any]) -> Any:
     )
 
 
+@contextmanager
+def fit_lease(log: Journal, key: str, deadline: float, *, audit: bool) -> Iterator[Any]:
+    ticket = f"{key}:{len(log.get('lease_requested'))}"
+    began = time.monotonic()
+    if audit:
+        log.append("lease_requested", ticket, dict(at=clock()))
+    granted = returned = False
+    try:
+        with reserve_client(deadline).reserve_compute_lease("dsv-r18-experience") as lease:
+            granted = True
+            if audit:
+                log.append("lease_granted", ticket, dict(wait_seconds=time.monotonic() - began))
+            yield lease
+        returned = True
+    finally:
+        if audit:
+            log.append(
+                "lease_closed",
+                ticket,
+                dict(
+                    granted=granted,
+                    returned=returned,
+                    elapsed=time.monotonic() - began,
+                ),
+            )
+
+
 def fit(
     log: Journal,
     root: Path,
@@ -261,6 +290,8 @@ def fit(
     ids: list[str],
     cached: dict[str, Any] | None,
     deadline: float,
+    *,
+    audit_lease: bool = False,
 ) -> bool:
     if key in log.get("fit"):
         return True
@@ -344,7 +375,7 @@ def fit(
         log.append("fit", key, cached)
         return True
     require(len(log.get("attempt")) < DESIGN["fits"], "r18_fit_budget")
-    with reserve_client(deadline).reserve_compute_lease("dsv-r18-experience") as lease:
+    with fit_lease(log, key, deadline, audit=audit_lease) as lease:
         if min(lease.remaining_seconds(), deadline - time.monotonic()) < 8:
             return False
         log.append("attempt", key, dict(at=clock()))

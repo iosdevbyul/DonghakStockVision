@@ -31,6 +31,16 @@ def add_commands(sub: Any) -> None:
         if name == "run":
             parser.add_argument("--seconds", type=int, default=240)
 
+    continuous = sub.add_parser("continuous-research").add_subparsers(dest="action", required=True)
+    for name in ("plan", "run", "status", "report"):
+        parser = continuous.add_parser(name)
+        _scope(parser)
+        if name == "plan":
+            _request_options(parser)
+        if name == "run":
+            parser.add_argument("--seconds", type=int, default=240)
+            parser.add_argument("--pause-after", type=int, choices=(1,))
+
     forward = sub.add_parser("research-challenger").add_subparsers(dest="action", required=True)
     for name in ("register", "readiness", "preview", "record", "resolve", "report", "publish"):
         parser = forward.add_parser(name)
@@ -87,6 +97,15 @@ def run(args: argparse.Namespace) -> int:
             result = distribution.run(args.root, args.plan_pin, args.seconds)
         else:
             result = distribution.report(args.root, args.plan_pin)
+    elif args.command == "continuous-research":
+        from donghak_stock_vision.storage import continuous_research as continuous
+
+        if args.action == "plan":
+            result = continuous.register(_request(args), args.root, args.plan_pin)
+        elif args.action == "run":
+            result = continuous.run(args.root, args.plan_pin, args.seconds, args.pause_after)
+        else:
+            result = continuous.report(args.root, args.plan_pin, detailed=args.action == "report")
     else:
         result = _challenger(args)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
