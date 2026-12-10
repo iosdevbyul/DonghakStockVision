@@ -1,6 +1,7 @@
 """Bounded, read-only KRX operations dashboard from existing owner reports."""
 
-from collections.abc import Mapping
+import json
+from collections.abc import Callable, Mapping
 from typing import Any
 
 
@@ -56,6 +57,23 @@ def summarize(
         "paperExecutionEligible": False,
     }
 
+    recent = backlog.get("recent_captures", [])
+    attempts = [row for captured in recent for row in captured["attempts"]]
+    failures = 0
+    for capture in reversed(recent):
+        if any(a["validation"] == "passed" for a in capture["attempts"]):
+            break
+        failures += 1
+    last_success = max((c["at"] for c in backlog["completed"]), default=None)
+    result.update(
+        missingTradingDates=backlog.get("missing_dates", []),
+        lastSuccessfulCollectionAt=last_success,
+        lastCaptureAttempt=attempts[-1] if attempts else None,
+        consecutiveUnvalidatedCaptures=failures if recent else None,
+        recentCaptures=recent,
+        localRequestBudget=backlog.get("local_request_budget"),
+    )
+
     if daily_research is not None:
         if (
             daily_research.get("version") != "daily_research_v1"
@@ -84,3 +102,113 @@ def summarize(
             )
         }
     return result
+
+
+def capture_attempts(
+    owner: Mapping[str, Any], *, body_at: Callable[[int], bytes] | None = None
+) -> list[dict[str, Any]]:
+    """Project only allowlisted fields from an already verified capture manifest."""
+    from donghak_stock_vision.backtest.validation import utc
+    from donghak_stock_vision.providers.base import ProviderError
+    from donghak_stock_vision.providers.forward_capture import RETRYABLE_STATUS
+    from donghak_stock_vision.providers.krx_response import decode_response
+
+    findings = []
+    for entry in owner["responses"]:
+        m = entry["metadata"]
+        status = m["http_status"]
+        transport = m.get("transport_failure") or {}
+        # Even a sealed remote header or exception string is untrusted display text.
+        kind = transport.get("exception_type")
+        if kind not in (
+            "connect_timeout",
+            "read_timeout",
+            "write_timeout",
+            "pool_timeout",
+            "connect_error",
+            "read_error",
+            "write_error",
+            "remote_protocol_error",
+            "transport_error",
+        ):
+            kind = None
+        timeout = transport.get("timeout_phase")
+        network = transport.get("network_category")
+        if network not in ("dns", "tls", "tls_certificate"):
+            network = None
+        mime = m["headers"].get("content-type", "").split(";", 1)[0].strip().lower()
+        media = (
+            mime
+            if mime
+            in (
+                "application/json",
+                "application/xml",
+                "text/xml",
+                "text/html",
+                "text/plain",
+                "application/octet-stream",
+            )
+            else "other"
+            if mime
+            else None
+        )
+        parsed = entry["parsed_bars"]
+        if m["error"] == "network_transport_error":
+            category = network or (
+                "timeout" if timeout in ("connect", "read", "write", "pool") else "transport"
+            )
+        elif status in (401, 403):
+            category = "authentication_or_authorization" if status == 401 else "permission_denied"
+        elif status == 429:
+            category = "rate_limited"
+        elif status is not None and status >= 500:
+            category = "provider_5xx"
+        elif status != 200:
+            category = "http_failure" if status is not None else "capture_failure"
+        elif not m["complete"] or m["error"] or entry["parse_error"]:
+            category = "response_invalid"
+        else:
+            category = "validated" if parsed else "no_usable_observations"
+        response_rows = len(parsed) if parsed else None
+        rejected_rows = None if entry["parse_error"] else 0
+        if body_at is not None and m["complete"] and status == 200 and entry["parse_error"]:
+            try:
+                body = decode_response(
+                    body_at(m["request_index"]),
+                    m["headers"].get("content-encoding", "") if "body_representation" in m else "",
+                    m.get("body_representation", "httpx_decoded"),
+                    owner["plan"]["max_response_bytes"],
+                )
+                decoded = json.loads(body)
+                items = decoded.get("OutBlock_1") if isinstance(decoded, dict) else None
+                if not isinstance(items, list):
+                    raise ValueError
+            except (ProviderError, ValueError):
+                category = "response_format_error"
+            else:
+                response_rows = rejected_rows = len(items)
+                category = "data_validation_failed" if items else "no_usable_observations"
+        findings.append(
+            dict(
+                trading_date=owner["plan"]["day"],
+                request_started_at=m["request_started_at"],
+                response_completed_at=m["response_completed_at"],
+                elapsed_seconds=(
+                    utc(m["response_completed_at"]) - utc(m["request_started_at"])
+                ).total_seconds(),
+                http_status=status,
+                category=category,
+                exception_type=kind,
+                timeout_phase=timeout if timeout in ("connect", "read", "write", "pool") else None,
+                content_type=media,
+                body_bytes=entry["body_bytes"],
+                complete=m["complete"],
+                validation="passed" if parsed else "failed" if entry["parse_error"] else "not_run",
+                validated_rows=len(parsed) if parsed else 0,
+                response_rows=response_rows,
+                rejected_rows=rejected_rows,
+                retry_number=m["request_index"],
+                retry_class=m["error"] == "network_transport_error" or status in RETRYABLE_STATUS,
+            )
+        )
+    return findings

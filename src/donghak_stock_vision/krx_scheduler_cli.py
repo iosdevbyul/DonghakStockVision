@@ -258,7 +258,10 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError("diagnostics_are_read_only")
         at = datetime.now(UTC)
         result = FrozenJSON.freeze(
-            summarize(backlog(config, at).to_dict(), preflight(config, at, args.config).to_dict())
+            summarize(
+                backlog(config, at, capture_history=True).to_dict(),
+                preflight(config, at, args.config).to_dict(),
+            )
         )
     elif args.action == "pilot-preflight":
         from donghak_stock_vision.data.forward_capture import ForwardCapturePlan

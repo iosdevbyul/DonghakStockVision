@@ -133,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             "signal-confirmation",
             "experience-distribution",
             "continuous-research",
+            "prospective-validation",
             "research-challenger",
         )
         and not offline_real_training
@@ -202,6 +203,7 @@ def main(argv: list[str] | None = None) -> int:
             "research-challenger",
             "experience-distribution",
             "continuous-research",
+            "prospective-validation",
         ):
             from donghak_stock_vision.signal_confirmation_cli import run as run_confirmation
 

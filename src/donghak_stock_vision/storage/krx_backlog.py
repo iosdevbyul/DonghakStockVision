@@ -43,6 +43,7 @@ from donghak_stock_vision.storage.krx_scheduler import (
     _state,
     _storage,
     control,
+    recent_captures,
 )
 from donghak_stock_vision.storage.operational_capture import verify_stored_capture
 from donghak_stock_vision.storage.operational_market import OperationalMarketStore
@@ -216,7 +217,7 @@ def register_completion(
     )
 
 
-def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
+def backlog(config: SchedulerConfig, at: datetime, *, capture_history: bool = False) -> FrozenJSON:
     """Read-only; policy dates and verified original stored sources reconstruct gaps."""
     policy, state = _policy(config), _state(config)
     scope = collection_scope(policy)
@@ -317,6 +318,7 @@ def backlog(config: SchedulerConfig, at: datetime) -> FrozenJSON:
         dict(
             version="krx_collection_backlog_v1",
             last_batch=last or None,
+            **({"recent_captures": recent_captures(config)} if capture_history else {}),
             next_request_readiness=readiness,
             completed=completed,
             due_dates=due,

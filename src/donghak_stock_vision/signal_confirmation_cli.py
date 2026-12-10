@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,24 @@ def add_commands(sub: Any) -> None:
         if name == "run":
             parser.add_argument("--seconds", type=int, default=240)
             parser.add_argument("--pause-after", type=int, choices=(1,))
+
+    validation = sub.add_parser("prospective-validation").add_subparsers(
+        dest="action", required=True
+    )
+    for name in ("plan", "status"):
+        parser = validation.add_parser(name)
+        parser.add_argument("--output", type=Path, required=True)
+        parser.add_argument("--plan-pin", type=Path, required=True)
+        if name == "plan":
+            _request_options(parser)
+            parser.add_argument("--study", type=Path, required=True)
+            parser.add_argument("--study-pin", type=Path, required=True)
+            parser.add_argument("--start", type=date.fromisoformat, required=True)
+            parser.add_argument("--calendar-document", type=Path)
+            parser.add_argument("--calendar-pin", type=Path)
+        else:
+            parser.add_argument("--root", type=Path)
+            parser.add_argument("--challenger-pin", type=Path)
 
     forward = sub.add_parser("research-challenger").add_subparsers(dest="action", required=True)
     for name in ("register", "readiness", "preview", "record", "resolve", "report", "publish"):
@@ -106,6 +125,28 @@ def run(args: argparse.Namespace) -> int:
             result = continuous.run(args.root, args.plan_pin, args.seconds, args.pause_after)
         else:
             result = continuous.report(args.root, args.plan_pin, detailed=args.action == "report")
+    elif args.command == "prospective-validation":
+        from donghak_stock_vision.storage import prospective_validation as validation
+
+        if args.action == "plan":
+            require(
+                bool(args.calendar_document) == bool(args.calendar_pin),
+                "r20_planning_calendar_pair_required",
+            )
+            calendar = (
+                (args.calendar_document, args.calendar_pin) if args.calendar_document else None
+            )
+            result = validation.register(
+                args.output,
+                args.plan_pin,
+                args.study,
+                args.study_pin,
+                _request(args),
+                args.start,
+                calendar_reference=calendar,
+            )
+        else:
+            result = validation.report(args.output, args.plan_pin, args.root, args.challenger_pin)
     else:
         result = _challenger(args)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))

@@ -496,10 +496,12 @@ def _source(
     ).fetchone()
     require(response is not None, "backfill_request_outcome_unknown_no_retry")
     raw_id, serialized = response
+    raw_metadata = FrozenJSON(serialized).to_dict()
     metadata = fields(
-        FrozenJSON(serialized).to_dict(),
+        raw_metadata,
         "request_index endpoint parameters request_started_at http_status headers complete error "
-        "body_representation response_completed_at",
+        "body_representation response_completed_at"
+        + (" transport_failure" if "transport_failure" in raw_metadata else ""),
     )
     require(
         type(metadata["request_index"]) is int
