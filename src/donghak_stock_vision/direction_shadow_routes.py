@@ -400,24 +400,53 @@ class DirectionPublication:
         r12_root: Path | None = None,
         challenger_path: Path | None = None,
         challenger_sha: str | None = None,
+        challenger_root: Path | None = None,
+        challenger_registration: str | None = None,
     ) -> None:
         self.path = path
         self.expected = expected_sha256
         self.r12_root = r12_root
         if (challenger_path is None) != (challenger_sha is None):
             raise ValueError("r17_publication_pin_required")
+        if (challenger_root is None) != (challenger_registration is None) or (
+            challenger_root is not None and challenger_path is not None
+        ):
+            raise ValueError("r17_publication_requires_one_pinned_source")
         self.challenger_path, self.challenger_sha = challenger_path, challenger_sha
-        if challenger_path is not None:
+        self.challenger_root = challenger_root
+        self.challenger_registration = challenger_registration
+        if challenger_path is not None or challenger_root is not None:
             self.read_challenger()
         self.read()
         if r12_root is not None:
             self.read_r12()
 
     def read_challenger(self) -> dict[str, Any]:
-        path = self.challenger_path
-        if path is None:
-            raise ValueError("r17_publication_not_configured")
         try:
+            path, expected = self.challenger_path, self.challenger_sha
+            root = self.challenger_root
+            if root is not None:
+                from donghak_stock_vision.backtest.validation import fields, sha, utc
+                from donghak_stock_vision.data.direction_shadow import R12_PUBLICATION_POINTER
+
+                pointer = root / R12_PUBLICATION_POINTER
+                if (
+                    not root.is_absolute()
+                    or root.resolve() != root
+                    or root.stat().st_mode & 0o077
+                    or pointer.is_symlink()
+                    or pointer.stat().st_nlink != 1
+                    or pointer.stat().st_mode & 0o077
+                    or not 0 < pointer.stat().st_size <= 4096
+                ):
+                    raise ValueError("r17_publication_pointer_bound")
+                latest = fields(json.loads(pointer.read_text()), "file sha256 checked_at")
+                utc(latest["checked_at"])
+                if not re.fullmatch(r"[a-f0-9]{64}-publication\.json", latest["file"]):
+                    raise ValueError("r17_publication_filename")
+                path, expected = root / latest["file"], sha(latest["sha256"])
+            if path is None:
+                raise ValueError("r17_publication_not_configured")
             if (
                 not path.is_absolute()
                 or path.resolve() != path
@@ -427,7 +456,7 @@ class DirectionPublication:
             ):
                 raise ValueError("r17_publication_bound")
             body = path.read_bytes()
-            if hashlib.sha256(body).hexdigest() != self.challenger_sha:
+            if hashlib.sha256(body).hexdigest() != expected:
                 raise ValueError("r17_publication_pin")
             value: dict[str, Any] = json.loads(body)
             predictions = value["predictions"]
@@ -435,6 +464,7 @@ class DirectionPublication:
                 value["version"] != "r17_h1_prospective_challenger_v1"
                 or value["prediction_scope"] != "actual_future_research_challenger"
                 or value["performance_approved"] is not False
+                or (root is not None and value["registration_id"] != self.challenger_registration)
                 or not isinstance(predictions, list)
                 or len({p["prediction_id"] for p in predictions}) != len(predictions)
                 or (value["readiness"] is not None and value["readiness"]["isolated_preview"])
@@ -627,7 +657,7 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
         return page([m.model_dump() for m in read().comparisons], offset, limit)
 
     def challenger() -> dict[str, Any]:
-        if reader.challenger_path is None:
+        if reader.challenger_path is None and reader.challenger_root is None:
             raise HTTPException(404, detail={"code": "r17_publication_not_configured"})
         try:
             return reader.read_challenger()

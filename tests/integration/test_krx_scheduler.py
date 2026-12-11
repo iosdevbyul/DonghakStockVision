@@ -7,24 +7,27 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import httpx
 import pytest
+from tests.backtest.test_official_evidence import month
 from tests.integration.test_krx_forward_authorization import KEY
 from tests.integration.test_krx_recurring import AT, fixture
 from tests.integration.test_market_collection import row
 from tests.integration.test_operational_capture import snapshot
 
 from donghak_stock_vision.backtest.data import FrozenJSON
+from donghak_stock_vision.backtest.official_evidence import normalize_month
 from donghak_stock_vision.cli import main
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.storage import krx_launchd
 from donghak_stock_vision.storage.forward_capture import readback, verify_capture
 from donghak_stock_vision.storage.krx_pilot import PilotEvidence, audit_stored_005930
+from donghak_stock_vision.storage.krx_recurring import CALENDAR_POLICY, OWNER_RECOVERY_ATTEMPT
 from donghak_stock_vision.storage.krx_scheduler import (
     ATTEMPT,
     SchedulerConfig,
@@ -34,6 +37,7 @@ from donghak_stock_vision.storage.krx_scheduler import (
     control,
     inspect,
     load_config,
+    recover_date,
     run_once,
     set_enabled,
 )
@@ -115,6 +119,83 @@ def test_disabled_default_and_read_only_preview(config: SchedulerConfig) -> None
         )
     assert not config.path("capture_root").exists()
     assert not control(config)["enabled"]
+
+
+def test_owner_recovery_spends_one_request_after_two_pinned_failures(
+    config: SchedulerConfig,
+) -> None:
+    root = config.path("policy_root")
+    policy_path = root / "recurring-policy.json"
+    policy = json.loads(policy_path.read_text())
+    policy.pop("full_market_scope")
+    raw, source = month(2025, 7)
+    (root / "july.html").write_bytes(raw)
+    (root / "july.json").write_text(json.dumps(source))
+    policy.update(
+        version=CALENDAR_POLICY,
+        recovery_from="2025-07-05",
+        daily_limit=3,
+        calendars=[
+            dict(
+                raw=str(root / "july.html"),
+                source=str(root / "july.json"),
+                normalized_pin=normalize_month(raw, source).identifier,
+            )
+        ],
+    )
+    signed = FrozenJSON.freeze(policy)
+    policy_path.write_text(signed.payload_json)
+    config = SchedulerConfig(
+        FrozenJSON.freeze(
+            config.document.to_dict()
+            | {
+                "policy_pin": signed.identifier,
+                "hour": 8,
+                "minute": 5,
+            }
+        )
+    )
+    enabled(config)
+    calls: list[int] = []
+    day = AT.date() - timedelta(days=1)
+    with client(calls, offline=True) as http:
+        for minutes in (5, 20):
+            stamp = AT + timedelta(minutes=minutes)
+
+            def captured_at(stamp: datetime = stamp) -> datetime:
+                return stamp
+
+            result = run_once(config, execute=True, client=http, clock=captured_at).to_dict()
+            assert result["reason"] == "capture_http_or_transport_failure"
+    captures = _state(config)["captures"]
+    stamp = AT + timedelta(minutes=35)
+    grant = dict(
+        version="operator_krx_transport_recovery_v1",
+        operator_id=policy["operator_id"],
+        recurring_policy_pin=signed.identifier,
+        reviewed_at=stamp.isoformat(),
+        valid_from=stamp.isoformat(),
+        valid_until=(stamp + timedelta(hours=1)).isoformat(),
+        failed_capture_pins={day.isoformat(): [x["capture_pin"] for x in captures]},
+    )
+    bad = FrozenJSON.freeze(
+        grant | {"failed_capture_pins": {day.isoformat(): ["a" * 64, "b" * 64]}}
+    )
+    good = FrozenJSON.freeze(grant)
+    with client(calls) as http:
+        rejected = recover_date(config, day, bad, execute=True, client=http, clock=lambda: stamp)
+        assert rejected.to_dict()["blockers"] == ["owner_recovery_failed_capture_pin_mismatch"]
+        assert len(calls) == 2
+        done = recover_date(config, day, good, execute=True, client=http, clock=lambda: stamp)
+        again = recover_date(config, day, good, execute=True, client=http, clock=lambda: stamp)
+        assert len(calls) == 3
+    assert done.to_dict()["outcome"] == "succeeded"
+    diagnostics = done.to_dict()["diagnostics"]
+    assert diagnostics["attempt"] == OWNER_RECOVERY_ATTEMPT
+    assert diagnostics["recovery_grant_pin"] == good.identifier
+    assert diagnostics["requests_this_run"] == 1
+    assert again.to_dict()["reason"] == "owner_recovery_day_already_stored"
+    assert _state(config)["captures"][:2] == captures
 
 
 def test_mock_full_market_and_idempotent_restart(config: SchedulerConfig) -> None:

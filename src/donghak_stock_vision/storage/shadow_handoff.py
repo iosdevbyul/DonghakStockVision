@@ -19,7 +19,7 @@ from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.storage.krx_authorization import bounded
 from donghak_stock_vision.storage.krx_backfill import read_pin, write_new
 from donghak_stock_vision.storage.krx_backlog import _records, _verify
-from donghak_stock_vision.storage.krx_scheduler import SchedulerConfig, _policy
+from donghak_stock_vision.storage.krx_scheduler import SchedulerConfig, _lock, _policy, _read, _save
 from donghak_stock_vision.storage.operational_market import DB
 from donghak_stock_vision.storage.real_market_dataset import document
 from donghak_stock_vision.storage.research_resources import lock
@@ -553,6 +553,138 @@ def rolling_forecast(config: SchedulerConfig, options: dict[str, Any]) -> dict[s
         )
 
 
+def bind_challenger(
+    config: SchedulerConfig,
+    root: Path,
+    pin: Path,
+    *,
+    apply: bool,
+    validation_plan: tuple[Path, Path] | None = None,
+) -> FrozenJSON:
+    from donghak_stock_vision.storage import challenger_shadow, prospective_validation
+
+    owner, identity = challenger_shadow.configuration(root, pin)
+    require(
+        owner["operational_root"] == str(config.path("operational_root"))
+        and owner["r12_root"]
+        == config.document.to_dict().get("r12_forecast", {}).get("output_root"),
+        "handoff_challenger_owner_mismatch",
+    )
+    value = dict(
+        version="r17_scheduler_binding_v1", root=str(root), pin=str(pin), registration=identity
+    )
+    if validation_plan is not None:
+        prospect, prospect_pin = validation_plan
+        prospective_validation.report(prospect, prospect_pin, root, pin)
+        value |= {"validation_plan": str(prospect), "validation_pin": str(prospect_pin)}
+    if apply:
+        with _lock(config, ".run.lock"):
+            existing = _read(config, "r17-challenger.json", {})
+            require(
+                not existing
+                or fields(existing, "config_pin " + " ".join(value))
+                == value | {"config_pin": config.document.identifier},
+                "handoff_challenger_already_bound",
+            )
+            if not existing:
+                _save(config, "r17-challenger.json", value)
+    return FrozenJSON.freeze(dict(scheduled=apply, registration_id=identity, network_requests=0))
+
+
+def _rolling_challenger(
+    config: SchedulerConfig,
+    request: dict[str, Any],
+    journal: Path,
+    pins: Path,
+    recording: dict[str, Any],
+    *,
+    streams: list[dict[str, Any]] | None = None,
+    previous: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    from donghak_stock_vision.storage import challenger_shadow, prospective_validation
+    from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
+    from donghak_stock_vision.storage.forward_signal_journal import GENESIS
+
+    try:
+        value = _read(config, "r17-challenger.json", {})
+        if not value:
+            return None
+        fields(
+            value,
+            "config_pin version root pin registration"
+            + (" validation_plan validation_pin" if "validation_plan" in value else ""),
+        )
+        root, pin = Path(value["root"]), Path(value["pin"])
+        owner, registration = challenger_shadow.configuration(root, pin)
+        require(
+            value["version"] == "r17_scheduler_binding_v1"
+            and value["registration"] == registration,
+            "handoff_challenger_binding_mismatch",
+        )
+        if previous is not None:
+            readiness = previous["readiness"]
+        elif reason := recording.get("reason"):
+            readiness = dict(
+                readiness="BLOCKED",
+                blockers=[reason],
+                isolated_preview=False,
+                recorded=False,
+                checked_at=now().isoformat(),
+            )
+        else:
+            readiness = challenger_shadow.readiness(owner, request)
+        validation = None
+        if "validation_plan" in value:
+            validation = Path(value["validation_plan"]), Path(value["validation_pin"])
+            plan = pinned_document(validation[0], read_pin(validation[1]), 128 * 1024)
+            input_day = request["input_trading_date"]
+            schedule = plan["session_map"]
+            if (
+                min(schedule) <= input_day <= max(schedule)
+                and readiness["readiness"] == "AWAITING_PAIRED_R12"
+                and schedule.get(input_day) != [readiness["entry_day"], readiness["outcome_day"]]
+            ):
+                readiness = readiness | dict(
+                    readiness="BLOCKED", blockers=["r17_independent_calendar_mismatch"]
+                )
+        created = previous["created"] if previous is not None else 0
+        if previous is None and readiness["readiness"] == "AWAITING_PAIRED_R12":
+            head = _rolling_head(journal, pins)
+        else:
+            head = GENESIS
+        if head != GENESIS:
+            result = challenger_shadow.record(
+                root, pin, request, journal, pins / f"head-{head}.pin"
+            )
+            created = result["created"]
+        for stream in streams or ():
+            challenger_shadow.resolve(
+                root, pin, request, Path(stream["journal"]), Path(stream["head_pin_file"])
+            )
+        publication = challenger_shadow.report(root, pin) | dict(
+            readiness=readiness, scheduled=True
+        )
+        if validation is not None:
+            proof = prospective_validation.report(*validation, root, pin)
+            publication["independent_validation"] = {
+                k: v for k, v in proof.items() if k != "reserved_evidence"
+            } | dict(plan_pin=read_pin(validation[1]))
+        report = FrozenJSON.freeze(publication)
+        path = root / f"{report.identifier}-publication.json"
+        _retain(path, report.payload_json, 4 * 1024**2)
+        fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
+        publish_r12_head(root, path, fingerprint, now().isoformat())
+        return dict(
+            state=readiness["readiness"],
+            readiness=readiness,
+            created=created,
+            pending=publication["counts"]["pending"],
+            publication_sha256=fingerprint,
+        )
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error) as error:
+        return dict(state="BLOCKED", reason=_r12_reason(error))
+
+
 def _rolling_forecast(
     config: SchedulerConfig,
     options: dict[str, Any],
@@ -656,7 +788,20 @@ def _rolling_forecast(
         result = direction_shadow.record(d, journal, head, intents, pins)
     except (ValueError, OSError, sqlite3.Error) as error:
         result["reason"] = _r12_reason(error)
+    # Seal the current forecast before replaying older outcomes, which can take minutes.
+    challenger = _rolling_challenger(config, d, journal, pins, result)
     outcomes, streams = _r12_rolling_outcomes(d, root, request_path, request_pin)
+    if challenger is not None and challenger.get("pending") and streams:
+        challenger = _rolling_challenger(
+            config,
+            d,
+            journal,
+            pins,
+            result,
+            streams=streams,
+            previous=challenger,
+        )
+    extension = dict(challenger=challenger) if challenger is not None else {}
     if not streams and "reason" in result:
         return dict(
             status="blocked",
@@ -666,6 +811,7 @@ def _rolling_forecast(
             evaluation=outcomes,
             network_requests=0,
             pit_qualified=False,
+            **extension,
         )
     if streams:
         released = FrozenJSON.freeze(
@@ -696,6 +842,7 @@ def _rolling_forecast(
         evaluation=outcomes,
         network_requests=0,
         pit_qualified=False,
+        **extension,
     )
 
 

@@ -45,6 +45,7 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
             "predictive-research-register",
             "predictive-research-run",
             "predictive-research-report",
+            "predictive-research-horizons",
             "predictive-research-worker",
             "autonomous-strategy-register",
             "autonomous-strategy-run",
@@ -496,6 +497,10 @@ def run_command(args: argparse.Namespace) -> int:
             research_pin = read_pin(args.plan_pin_file)
             if args.action == "predictive-research-run":
                 research_state = predictive_research.run(args.root, research_pin)
+            elif args.action == "predictive-research-horizons":
+                horizon_evidence = predictive_research.horizon_readout(args.root, research_pin)
+                print(json.dumps(horizon_evidence, ensure_ascii=False, allow_nan=False))
+                return 0
             else:
                 require(
                     args.report is not None and args.report.parent == args.root,

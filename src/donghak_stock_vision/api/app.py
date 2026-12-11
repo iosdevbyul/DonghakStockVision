@@ -81,6 +81,7 @@ def create_app(
     krx_diagnostics_reports: (
         Callable[[], tuple[Mapping[str, Any], Mapping[str, Any]]] | None
     ) = None,
+    krx_diagnostics_guard: Callable[..., None] | None = None,
     daily_research_report: Callable[[], Mapping[str, Any]] | None = None,
     security_metadata_reader: SecurityMetadataReader | None = None,
     portfolio_reader: PortfolioPublicationReader | None = None,
@@ -326,17 +327,23 @@ def create_app(
 
     operations = operations_reader or OperationsReader(research=reader, market=ohlcv_reader)
 
-    @app.get("/api/v1/operations/krx-scheduler/diagnostics")
+    @app.get(
+        "/api/v1/operations/krx-scheduler/diagnostics",
+        dependencies=[Depends(krx_diagnostics_guard)] if krx_diagnostics_guard else [],
+    )
     def krx_scheduler_diagnostics() -> dict[str, Any]:
         """Expose only explicitly supplied read-only scheduler diagnostic reports."""
         if krx_diagnostics_reports is None:
             raise HTTPException(status_code=503, detail="KRX diagnostics not configured")
-        backlog_report, preflight_report = krx_diagnostics_reports()
-        return summarize(
-            backlog_report,
-            preflight_report,
-            daily_research_report() if daily_research_report is not None else None,
-        )
+        try:
+            backlog_report, preflight_report = krx_diagnostics_reports()
+            return summarize(
+                backlog_report,
+                preflight_report,
+                daily_research_report() if daily_research_report is not None else None,
+            )
+        except (ValueError, OSError, KeyError, TypeError):
+            raise HTTPException(status_code=503, detail="KRX diagnostics unavailable") from None
 
     @app.get("/api/v1/operations/runs", response_model=RunsPayload)
     def operation_runs(

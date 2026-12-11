@@ -37,6 +37,7 @@ from donghak_stock_vision.providers.http import RequestGate
 from donghak_stock_vision.providers.krx import ENDPOINTS, KRXProvider
 from donghak_stock_vision.providers.krx_response import decode_response
 from donghak_stock_vision.storage.capture_evidence_sink import _receipt_bytes
+from donghak_stock_vision.storage.krx_recurring import OWNER_RECOVERY_ATTEMPT, owner_recovery_pins
 from donghak_stock_vision.storage.sqlite import SQLiteStore
 
 if TYPE_CHECKING:
@@ -418,6 +419,7 @@ def run_capture(
     authorization_trust: FrozenJSON | None = None,
     authorization_policy: str = "independent_review_v1",
     operator_confirmed: bool = False,
+    recovery: FrozenJSON | None = None,
     cancelled: Callable[[], bool] = lambda: False,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     monotonic: Callable[[], float] = time.monotonic,
@@ -444,6 +446,11 @@ def run_capture(
         "operator_policy_requires_provider_plan",
     )
     recurring = plan.full_market_scope is not None
+    require(
+        (attempt == OWNER_RECOVERY_ATTEMPT) == (recovery is not None)
+        and (recovery is None or recurring and plan.mode == "authorized_provider"),
+        "owner_recovery_grant_required",
+    )
     require(
         (authorization_policy == "operator_full_market_recurring_v1") == recurring,
         "full_market_requires_distinct_recurring_policy",
@@ -513,6 +520,14 @@ def run_capture(
         capture_root_check(grant, root)
     with _writer(root) as store:
         connection = store.connection
+        if recovery is not None:
+            assert grant is not None
+            _owner_recovery_history(connection, plan, grant, recovery, clock())
+            require(
+                clock() + timedelta(seconds=plan.max_seconds)
+                < utc(recovery.to_dict()["valid_until"]),
+                "owner_recovery_grant_too_close_to_expiry",
+            )
         origins = connection.execute("SELECT plan FROM forward_intents LIMIT 33").fetchall()
         require(recurring or len(origins) <= 32, "pilot_capture_budget")
         if recurring:
@@ -532,7 +547,9 @@ def run_capture(
                 "SELECT 1 FROM forward_intents WHERE capture_id=?", (capture_id,)
             ).fetchone()
             if existing is None:
-                if other is not None:
+                if recovery is not None:
+                    require(other is not None, "owner_recovery_requires_prior_attempts")
+                elif other is not None:
                     require(
                         attempt == _recurring_retry(connection, plan, clock()),
                         "duplicate_collection_date",
@@ -570,7 +587,7 @@ def run_capture(
                 "operator_read_only_pilot_v1",
                 "operator_full_market_recurring_v1",
             ):
-                binding = _operator_binding(plan, attempt, grant)
+                binding = _operator_binding(plan, attempt, grant, recovery=recovery)
             else:
                 assert authorization_trust is not None
                 binding = _authorization_binding(plan, attempt, grant, authorization_trust)
@@ -657,6 +674,8 @@ def run_capture(
             def permission_guard() -> None:
                 if grant is not None:
                     _permission_clock(grant, clock())
+                if recovery is not None:
+                    _permission_clock(recovery, clock())
                 if recurring:
                     _recurring_running(root)
 
@@ -854,7 +873,13 @@ def verify_capture_authorization(
     )
 
 
-def _operator_binding(plan: ForwardCapturePlan, attempt: str, policy: FrozenJSON) -> FrozenJSON:
+def _operator_binding(
+    plan: ForwardCapturePlan,
+    attempt: str,
+    policy: FrozenJSON,
+    *,
+    recovery: FrozenJSON | None = None,
+) -> FrozenJSON:
     return FrozenJSON.freeze(
         {
             "version": (
@@ -876,6 +901,11 @@ def _operator_binding(plan: ForwardCapturePlan, attempt: str, policy: FrozenJSON
             "paper_execution_eligible": False,
             "publication_authenticated": False,
         }
+        | (
+            {"recovery_grant": recovery.to_dict(), "recovery_grant_pin": recovery.identifier}
+            if recovery is not None
+            else {}
+        )
     )
 
 
@@ -903,12 +933,24 @@ def verify_operator_capture_authorization(
     capture_root_check(policy, root)
     owner = verify_capture(root, plan, attempt, capture_pin)
     with closing(_connection(root)) as connection:
+        capture_id = identity(plan, attempt)
+        recovery = None
+        if attempt == OWNER_RECOVERY_ATTEMPT:
+            row = connection.execute(
+                "SELECT document FROM forward_authorizations WHERE capture_id=?", (capture_id,)
+            ).fetchone()
+            require(row is not None, "owner_recovery_authorization_binding_missing")
+            recovery = FrozenJSON.freeze(FrozenJSON(row[0]).to_dict()["recovery_grant"])
+            _owner_recovery_history(connection, plan, policy, recovery, at, sealed=True)
         _authorization_row(
-            connection, identity(plan, attempt), _operator_binding(plan, attempt, policy)
+            connection, capture_id, _operator_binding(plan, attempt, policy, recovery=recovery)
         )
     for response in owner.to_dict()["responses"]:
         for key in ("request_started_at", "response_completed_at"):
-            verifier(plan, attempt, reference, None, utc(response["metadata"][key]))
+            stamp = utc(response["metadata"][key])
+            verifier(plan, attempt, reference, None, stamp)
+            if recovery is not None:
+                owner_recovery_pins(recovery, policy, plan.day, stamp)
     return (
         "real_provider_https_local_capture"
         if policy.to_dict()["transport"] == "provider_https"
@@ -919,6 +961,47 @@ def verify_operator_capture_authorization(
 RECURRING_ATTEMPT = "scheduler-daily"
 PUBLICATION_RECHECK = "scheduler-publication-recheck"
 TRANSPORT_RECOVERY = "scheduler-transport-recovery"
+
+
+def _owner_recovery_history(
+    connection: sqlite3.Connection,
+    plan: ForwardCapturePlan,
+    policy: FrozenJSON,
+    recovery: FrozenJSON,
+    at: datetime,
+    *,
+    sealed: bool = False,
+) -> None:
+    pins = owner_recovery_pins(recovery, policy, plan.day, at)
+    rows = connection.execute(
+        "SELECT i.capture_id,i.plan,i.attempt,m.pin FROM forward_intents i "
+        "LEFT JOIN forward_manifests m USING(capture_id) "
+        "WHERE json_extract(i.plan,'$.day')=? ORDER BY i.rowid LIMIT 4",
+        (plan.day.isoformat(),),
+    ).fetchall()
+    expected = [RECURRING_ATTEMPT, TRANSPORT_RECOVERY]
+    if sealed:
+        expected.append(OWNER_RECOVERY_ATTEMPT)
+    require([row[2] for row in rows] == expected, "owner_recovery_attempts_not_eligible")
+    for (capture_id, document, attempt, sealed_pin), pin in zip(rows[:2], pins, strict=True):
+        original = ForwardCapturePlan.from_dict(FrozenJSON(document).to_dict())
+        receipt = _project(connection, original, capture_id)
+        require(
+            capture_id == identity(original, attempt) and sealed_pin == pin == receipt.identifier,
+            "owner_recovery_failed_capture_pin_mismatch",
+        )
+        responses = receipt.to_dict()["responses"]
+        require(len(responses) == 1, "owner_recovery_requires_sealed_transport_failure")
+        response = responses[0]
+        metadata = response["metadata"]
+        require(
+            metadata["http_status"] is None
+            and not metadata["complete"]
+            and metadata["error"] == "network_transport_error"
+            and response["body_bytes"] == 0
+            and utc(metadata["response_completed_at"]) <= utc(recovery.to_dict()["reviewed_at"]),
+            "owner_recovery_requires_sealed_transport_failure",
+        )
 
 
 def _empty_market_response(
@@ -1138,6 +1221,7 @@ def recurring_preview(
     *,
     credential: str | None = None,
     capture_root: Path | None = None,
+    recovery: FrozenJSON | None = None,
 ) -> FrozenJSON:
     from donghak_stock_vision.storage.krx_authorization import capture_root_check, verify_credential
     from donghak_stock_vision.storage.krx_recurring import POLICY, verify_recurring_authorization
@@ -1167,10 +1251,14 @@ def recurring_preview(
         verify_credential(policy, credential)
         credential_checked = True
         state = _recurring_state(capture_root, plan, at)
+        if recovery is not None:
+            require(attempt == OWNER_RECOVERY_ATTEMPT, "owner_recovery_attempt_required")
+            with closing(_connection(capture_root)) as connection:
+                _owner_recovery_history(connection, plan, policy, recovery, at)
         for flag, reason in (
             (state["paused"], "recurring_collection_paused"),
             (
-                state["duplicate"] and attempt != state["retry_attempt"],
+                recovery is None and state["duplicate"] and attempt != state["retry_attempt"],
                 "duplicate_collection_date",
             ),
             (state["locally_used_requests"] >= plan.daily_limit, "local_daily_budget_exhausted"),

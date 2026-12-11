@@ -22,6 +22,51 @@ POLICY = "operator_full_market_recurring_v1"
 
 
 CALENDAR_POLICY = "operator_full_market_calendar_v2"
+OWNER_RECOVERY_ATTEMPT = "scheduler-owner-recovery"
+
+
+def owner_recovery_pins(
+    recovery: FrozenJSON, policy: FrozenJSON, day: date, at: datetime
+) -> tuple[str, str]:
+    """Validate the extra grant independently of the ordinary recurring permission."""
+    grant = fields(
+        recovery.to_dict(),
+        "version operator_id recurring_policy_pin reviewed_at valid_from valid_until "
+        "failed_capture_pins",
+    )
+    parent = policy.to_dict()
+    require(
+        grant["version"] == "operator_krx_transport_recovery_v1"
+        and grant["operator_id"] == parent["operator_id"]
+        and sha(grant["recurring_policy_pin"]) == policy.identifier
+        and parent["version"] == CALENDAR_POLICY,
+        "owner_recovery_policy_binding",
+    )
+    reviewed, start, end = (utc(grant[key]) for key in ("reviewed_at", "valid_from", "valid_until"))
+    require(
+        utc(parent["reviewed_at"]) <= reviewed <= start <= utc(at) < end
+        and utc(parent["valid_from"]) <= start < end <= utc(parent["valid_until"]),
+        "owner_recovery_outside_authorized_window",
+    )
+    dates = grant["failed_capture_pins"]
+    scope = collection_scope(parent)
+    require(
+        type(dates) is dict
+        and 1 <= len(dates) <= 4
+        and day.isoformat() in dates
+        and all(
+            date.fromisoformat(key).isoformat() == key
+            and date.fromisoformat(key) in scope.permitted_days
+            and type(pins) is list
+            and len(pins) == 2
+            and sha(pins[0]) != sha(pins[1])
+            for key, pins in dates.items()
+        )
+        and collection_eligible(parent, day, at),
+        "owner_recovery_dates_or_attempt_limit",
+    )
+    first, retry = dates[day.isoformat()]
+    return sha(first), sha(retry)
 
 
 def observation_lag(policy: dict[str, Any]) -> int:

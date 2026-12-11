@@ -8,12 +8,48 @@ on:
 permissions:
   contents: read
 jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13', '3.14']
+        suite: [backtest, integration, other]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Set up Python
+        run: |
+          uv python install "${{ matrix.python-version }}"
+          uv venv --seed --python "${{ matrix.python-version }}" "$RUNNER_TEMP/dsv-ci-venv"
+          echo "$RUNNER_TEMP/dsv-ci-venv/bin" >> "$GITHUB_PATH"
+      - name: Install
+        run: python -m pip install -e '.[dev,learning,api,custody]'
+      - name: Offline tests
+        env:
+          DSV_TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          case "$DSV_TEST_SUITE" in
+            backtest|integration) set -- "tests/$DSV_TEST_SUITE" ;;
+            other) set -- --ignore=tests/backtest --ignore=tests/integration ;;
+            *) exit 1 ;;
+          esac
+          pytest --durations=30 --durations-min=1.0 "$@"
   checks:
     runs-on: ubuntu-latest
+    needs: offline-tests
+    if: ${{ always() }}
     strategy:
       matrix:
         python-version: ['3.12', '3.13', '3.14']
     steps:
+      # Preserve the existing required checks even when a shard fails or is cancelled.
+      - name: Require all offline test shards
+        env:
+          DSV_OFFLINE_RESULT: ${{ needs.offline-tests.result }}
+        run: test "$DSV_OFFLINE_RESULT" = success
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
@@ -31,13 +67,6 @@ jobs:
           ruff format --check src tests
       - name: Mypy
         run: mypy
-      # Catch preflight regressions before the expensive full offline suite.
-      - name: Fast remediation preflight tests
-        run: |
-          pytest -q tests/test_ci_remediation_preflight.py \
-            tests/api/test_app.py::test_health_does_not_require_research_snapshot
-      - name: Offline tests
-        run: pytest --durations=30 --durations-min=1.0
       - name: Build
         run: python -m build
       - name: Installed wheel smoke test
@@ -45,23 +74,19 @@ jobs:
           DSV_WHEEL_VENV="$RUNNER_TEMP/dsv-wheel-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "DSV_WHEEL_VENV=$DSV_WHEEL_VENV" >> "$GITHUB_ENV"
           uv venv --seed --python "$(command -v python)" "$DSV_WHEEL_VENV"
-          "$DSV_WHEEL_VENV/bin/python" -m pip install dist/*.whl
+          for wheel in dist/*.whl; do
+            "$DSV_WHEEL_VENV/bin/python" -m pip install "$wheel[learning,api]"
+          done
           cd /tmp
           "$DSV_WHEEL_VENV/bin/dsv" --db /tmp/smoke.sqlite3 collect --provider fake --tickers 005930 --start 2024-01-02 --end 2024-01-08
           "$DSV_WHEEL_VENV/bin/dsv" --db /tmp/smoke.sqlite3 validate
           PYTHONPATH="$GITHUB_WORKSPACE" "$DSV_WHEEL_VENV/bin/python" "$GITHUB_WORKSPACE/tests/strategy/wheel_smoke.py"
       - name: Installed learning wheel smoke test
         run: |
-          for wheel in "$GITHUB_WORKSPACE"/dist/*.whl; do
-            "$DSV_WHEEL_VENV/bin/python" -m pip install "$wheel[learning]"
-          done
           cd /tmp
           PYTHONPATH="$GITHUB_WORKSPACE" "$DSV_WHEEL_VENV/bin/python" "$GITHUB_WORKSPACE/tests/learning/wheel_smoke.py"
       - name: Installed API wheel smoke test
         run: |
-          for wheel in "$GITHUB_WORKSPACE"/dist/*.whl; do
-            "$DSV_WHEEL_VENV/bin/python" -m pip install "$wheel[api]"
-          done
           "$DSV_WHEEL_VENV/bin/python" - <<'PY'
           from fastapi.testclient import TestClient
           from donghak_stock_vision.api import create_app

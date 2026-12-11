@@ -22,6 +22,7 @@ from donghak_stock_vision.models.experiment import (
     fit_candidate,
     predict_candidate,
 )
+from donghak_stock_vision.models.failure_feedback import readout
 from donghak_stock_vision.models.service import provenance
 from donghak_stock_vision.models.stock_generalization import catalog
 from donghak_stock_vision.signals.dataset import counts
@@ -700,4 +701,43 @@ def report(root: Path, pin: str) -> FrozenJSON:
             development_predictions=trial_rows,
             resource_audit=audits[0],
         )
+    )
+
+
+def horizon_readout(root: Path, pin: str) -> dict[str, Any]:
+    """Compare retained H1/H5/H20 on their original paired populations."""
+    retained = report(root, pin).to_dict()
+    by_horizon: dict[str, list[dict[str, Any]]] = {str(h): [] for h in design.HORIZONS}
+    trials = {trial["experiment_id"]: trial for trial in retained["trials"]}
+    for result in retained["result"]["evaluations"]:
+        evidence = result["measures"]["legacy_control"]["evidence"]
+        anchors = set(evidence["calendar_dates"])
+        rows = [row for row in result["rows"] if row["input_date"] in anchors]
+        exclusions = result["exclusions"]
+        by_horizon[str(result["horizon"])].append(
+            dict(
+                cohort=result["cohort"],
+                population=result["population"],
+                binary=len(result["rows"]),
+                excluded=len(exclusions),
+                evidence=evidence,
+                models={
+                    arm: dict(
+                        experiment_id=experiment, checkpoint_sha=trials[experiment]["model_id"]
+                    )
+                    for arm, experiment in result["trials"].items()
+                },
+                metrics=result["measures"],
+                disjoint={arm: readout(rows, arm) for arm in result["measures"]},
+                paired=result["paired"],
+            )
+        )
+    return dict(
+        version="r21_retained_horizon_evidence_v1",
+        plan_pin=pin,
+        result_pin=retained["result_id"],
+        evidence_role=retained["plan"]["evaluation_classification"],
+        independent_future=False,
+        performance_approved=False,
+        horizons=by_horizon,
     )

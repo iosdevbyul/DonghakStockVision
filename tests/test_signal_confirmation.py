@@ -176,7 +176,8 @@ def test_challenger_requires_registration_and_seals_separately(
     assert shadow.resolve(root, pin, request, root, pin) == resolved
 
 
-def test_challenger_publication_guard_and_pin(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rolling", [False, True])
+def test_challenger_publication_guard_and_pin(tmp_path: Path, rolling: bool) -> None:
     from fastapi.testclient import TestClient
 
     from donghak_stock_vision.ai_model_routes import Principal, ScopedBearerAuthority
@@ -184,26 +185,34 @@ def test_challenger_publication_guard_and_pin(tmp_path: Path) -> None:
     from donghak_stock_vision.backtest.data import FrozenJSON
     from donghak_stock_vision.direction_shadow_routes import DirectionPublication
     from donghak_stock_vision.models.direction_evaluation import summarize
+    from donghak_stock_vision.storage.shadow_handoff import publish_r12_head
 
     root = tmp_path.resolve()
     legacy = root / "legacy.json"
     write_new(legacy, FrozenJSON.freeze(summarize([], [])).payload_json)
-    path = root / "r17-publication.json"
+    path = root / (f"{'c' * 64}-publication.json" if rolling else "r17-publication.json")
     identifier = "a" * 64
     value: dict[str, Any] = dict(
         version=shadow.VERSION,
         prediction_scope="actual_future_research_challenger",
         performance_approved=False,
+        registration_id="d" * 64,
         predictions=[dict(prediction_id=identifier, status="PENDING")],
         readiness=None,
     )
     write_new(path, FrozenJSON.freeze(value).payload_json)
-    reader = DirectionPublication(
-        legacy,
-        hashlib.sha256(legacy.read_bytes()).hexdigest(),
-        challenger_path=path,
-        challenger_sha=hashlib.sha256(path.read_bytes()).hexdigest(),
-    )
+    initial_pin = hashlib.sha256(path.read_bytes()).hexdigest()
+    legacy_pin = hashlib.sha256(legacy.read_bytes()).hexdigest()
+    if rolling:
+        root.chmod(0o700)
+        publish_r12_head(root, path, initial_pin, "2026-12-11T00:00:00+00:00")
+        reader = DirectionPublication(
+            legacy, legacy_pin, challenger_root=root, challenger_registration="d" * 64
+        )
+    else:
+        reader = DirectionPublication(
+            legacy, legacy_pin, challenger_path=path, challenger_sha=initial_pin
+        )
     token = "offline-r17-reader-test-123456789"
     authority = ScopedBearerAuthority([(token, Principal("reader", frozenset({"research:read"})))])
     with TestClient(
@@ -217,6 +226,16 @@ def test_challenger_publication_guard_and_pin(tmp_path: Path) -> None:
         assert client.get(url, headers=headers).json()["total"] == 1
         assert client.get(f"{url}/{identifier}", headers=headers).json()["status"] == "PENDING"
         assert client.get(f"{url}/{'b' * 64}", headers=headers).status_code == 404
+        if rolling:
+            path = root / f"{'e' * 64}-publication.json"
+            write_new(path, FrozenJSON.freeze(value | {"predictions": []}).payload_json)
+            publish_r12_head(
+                root,
+                path,
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+                "2026-12-11T01:00:00+00:00",
+            )
+            assert client.get(url, headers=headers).json()["total"] == 0
         path.write_bytes(b"tampered")
         assert client.get(url, headers=headers).status_code == 503
         assert client.get("/api/v1/research/predictions/r12", headers=headers).status_code == 200
