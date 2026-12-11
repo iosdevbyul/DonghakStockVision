@@ -481,6 +481,7 @@ def resolve(
                     checked_at=now.isoformat(),
                     challenger_correct=challenger,
                     rf_correct=rf,
+                    training_eligible=False,
                 ),
             )
         custody.publish_receipt(pin, store)
@@ -522,6 +523,7 @@ def readout(config: dict[str, Any], identity: str, store: Journal | None) -> dic
         ],
         daily_coverage=coverage,
         history_excluded=True,
+        training_eligible=False,
         performance_approved=False,
     )
 

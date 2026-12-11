@@ -56,6 +56,10 @@ def add_commands(sub: Any) -> None:
             parser.add_argument("--start", type=date.fromisoformat, required=True)
             parser.add_argument("--calendar-document", type=Path)
             parser.add_argument("--calendar-pin", type=Path)
+            parser.add_argument("--closures-document", type=Path)
+            parser.add_argument("--closures-pin", type=Path)
+            parser.add_argument("--supersedes-plan", type=Path)
+            parser.add_argument("--supersedes-pin", type=Path)
         else:
             parser.add_argument("--root", type=Path)
             parser.add_argument("--challenger-pin", type=Path)
@@ -136,6 +140,11 @@ def run(args: argparse.Namespace) -> int:
             calendar = (
                 (args.calendar_document, args.calendar_pin) if args.calendar_document else None
             )
+            require(
+                bool(args.closures_document) == bool(args.closures_pin)
+                and bool(args.supersedes_plan) == bool(args.supersedes_pin),
+                "r20_corrective_plan_references_required",
+            )
             result = validation.register(
                 args.output,
                 args.plan_pin,
@@ -144,6 +153,12 @@ def run(args: argparse.Namespace) -> int:
                 _request(args),
                 args.start,
                 calendar_reference=calendar,
+                closures_reference=(args.closures_document, args.closures_pin)
+                if args.closures_document
+                else None,
+                supersedes_reference=(args.supersedes_plan, args.supersedes_pin)
+                if args.supersedes_plan
+                else None,
             )
         else:
             result = validation.report(args.output, args.plan_pin, args.root, args.challenger_pin)

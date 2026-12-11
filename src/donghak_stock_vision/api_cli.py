@@ -2,7 +2,9 @@
 
 import argparse
 import os
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -71,6 +73,10 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--direction-read-token-env")
     result.add_argument("--challenger-publication", type=Path)
     result.add_argument("--challenger-publication-sha256")
+    result.add_argument("--challenger-publication-root", type=Path)
+    result.add_argument("--challenger-registration-id")
+    result.add_argument("--krx-diagnostics-config", type=Path)
+    result.add_argument("--krx-diagnostics-config-pin")
     result.add_argument("--supplemental-market-root", type=Path)
     result.add_argument("--supplemental-krx-root", type=Path)
     result.add_argument("--supplemental-read-token-env")
@@ -133,6 +139,8 @@ def main(argv: list[str] | None = None) -> None:
             args.r12_publication_root,
             args.challenger_publication,
             args.challenger_publication_sha256,
+            args.challenger_publication_root,
+            args.challenger_registration_id,
             args.direction_only,
         )
     ):
@@ -156,6 +164,8 @@ def main(argv: list[str] | None = None) -> None:
                 r12_root=args.r12_publication_root,
                 challenger_path=args.challenger_publication,
                 challenger_sha=args.challenger_publication_sha256,
+                challenger_root=args.challenger_publication_root,
+                challenger_registration=args.challenger_registration_id,
             )
             direction_authorize = ScopedBearerAuthority(
                 [
@@ -167,6 +177,32 @@ def main(argv: list[str] | None = None) -> None:
             )
         except (ValueError, OSError):
             raise SystemExit("direction publication or approved credential unavailable") from None
+    krx_diagnostics_reports = None
+    krx_diagnostics_guard = None
+    if args.krx_diagnostics_config is not None or args.krx_diagnostics_config_pin is not None:
+        if not all(
+            (args.krx_diagnostics_config, args.krx_diagnostics_config_pin, direction_authorize)
+        ):
+            parser().error(
+                "KRX diagnostics require pinned scheduler configuration and local read token"
+            )
+        from donghak_stock_vision.direction_shadow_routes import research_read_guard
+        from donghak_stock_vision.storage.krx_backlog import backlog
+        from donghak_stock_vision.storage.krx_readiness import preflight
+        from donghak_stock_vision.storage.krx_scheduler import load_config
+
+        config = load_config(args.krx_diagnostics_config, args.krx_diagnostics_config_pin)
+        assert direction_authorize is not None
+        krx_diagnostics_guard = research_read_guard(direction_authorize)
+
+        def scheduler_reports() -> tuple[dict[str, Any], dict[str, Any]]:
+            at = datetime.now(UTC)
+            return (
+                backlog(config, at, capture_history=True).to_dict(),
+                preflight(config, at, args.krx_diagnostics_config).to_dict(),
+            )
+
+        krx_diagnostics_reports = scheduler_reports
     snapshot_path = args.snapshot
     if snapshot_path is None and not args.direction_only:
         configured = os.getenv("DSV_API_SNAPSHOT_PATH", "").strip()
@@ -426,6 +462,8 @@ def main(argv: list[str] | None = None) -> None:
         study_reader=study_reader,
         direction_reader=direction_reader,
         direction_authorize=direction_authorize,
+        krx_diagnostics_reports=krx_diagnostics_reports,
+        krx_diagnostics_guard=krx_diagnostics_guard,
         supplemental_routes=supplemental_routes,
         lab_reader=lab_reader,
         lab_authorize=lab_authorize,

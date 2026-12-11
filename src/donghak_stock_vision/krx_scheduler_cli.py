@@ -26,6 +26,8 @@ def add_commands(sub: Any) -> None:
             "diagnose",
             "backlog",
             "run-due",
+            "recover-date",
+            "bind-challenger",
             "forecast-latest",
             "register-completion",
             "availability",
@@ -45,6 +47,13 @@ def add_commands(sub: Any) -> None:
     cmd.add_argument("--source-attempt")
     cmd.add_argument("--capture-pin")
     cmd.add_argument("--batch-pin")
+    cmd.add_argument("--recovery-date", type=date.fromisoformat)
+    cmd.add_argument("--recovery-authorization", type=Path)
+    cmd.add_argument("--recovery-authorization-pin", type=Path)
+    cmd.add_argument("--challenger-root", type=Path)
+    cmd.add_argument("--challenger-plan-pin", type=Path)
+    cmd.add_argument("--validation-plan", type=Path)
+    cmd.add_argument("--validation-pin", type=Path)
     cmd.add_argument("--source-authorization-root", type=Path)
     cmd.add_argument("--source-authorization-pin")
     cmd.add_argument("--availability-request", type=Path)
@@ -108,6 +117,67 @@ def run(args: argparse.Namespace) -> int:
     through = getattr(args, "through", None)
     if through is not None and (args.action != "run-due" or not args.execute or args.scheduled):
         raise ValueError("through_requires_explicit_unscheduled_recovery")
+    recovery_args = (
+        getattr(args, "recovery_date", None),
+        getattr(args, "recovery_authorization", None),
+        getattr(args, "recovery_authorization_pin", None),
+    )
+    if args.action == "recover-date":
+        from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
+        from donghak_stock_vision.storage.krx_backfill import read_pin
+        from donghak_stock_vision.storage.krx_scheduler import recover_date
+
+        day, grant_path, pin_path = recovery_args
+        if day is None or grant_path is None or pin_path is None or args.apply or args.scheduled:
+            raise ValueError("owner_recovery_requires_explicit_date_grant_and_independent_pin")
+        if (
+            args.allow_network != args.execute
+            or args.confirm_operator_authorization != args.execute
+        ):
+            raise ValueError("owner_recovery_requires_explicit_network_and_operator_confirmation")
+        if pin_path.parent == grant_path.parent:
+            raise ValueError("owner_recovery_pin_requires_independent_directory")
+        grant = FrozenJSON.freeze(pinned_document(grant_path, read_pin(pin_path), 16384))
+        output = recover_date(config, day, grant, execute=args.execute)
+        outcome = output.to_dict()
+        print(output.payload_json)
+        return int(bool(outcome["blockers"]) or outcome.get("outcome") == "failed")
+    if any(v is not None for v in recovery_args):
+        raise ValueError("recovery_options_require_recover_date_action")
+    challenger = (
+        getattr(args, "challenger_root", None),
+        getattr(args, "challenger_plan_pin", None),
+    )
+    plan_ref = getattr(args, "validation_plan", None), getattr(args, "validation_pin", None)
+    if args.action == "bind-challenger":
+        from donghak_stock_vision.storage.shadow_handoff import bind_challenger
+
+        root, pin = challenger
+        plan, plan_pin = plan_ref
+        if (
+            root is None
+            or pin is None
+            or any(
+                (
+                    args.execute,
+                    args.scheduled,
+                    args.allow_network,
+                    args.confirm_operator_authorization,
+                )
+            )
+        ):
+            raise ValueError("challenger_binding_requires_explicit_local_root_and_pin")
+        if (plan is None) != (plan_pin is None):
+            raise ValueError("challenger_validation_plan_requires_independent_pin")
+        validation = (plan, plan_pin) if plan is not None and plan_pin is not None else None
+        print(
+            bind_challenger(
+                config, root, pin, apply=args.apply, validation_plan=validation
+            ).payload_json
+        )
+        return 0
+    if any(v is not None for v in (*challenger, *plan_ref)):
+        raise ValueError("challenger_binding_options_require_bind_action")
     if args.action == "forecast-latest":
         from donghak_stock_vision.storage.shadow_handoff import rolling_forecast
 

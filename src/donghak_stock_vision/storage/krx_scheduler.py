@@ -36,6 +36,7 @@ from donghak_stock_vision.storage.forward_capture import (
 from donghak_stock_vision.storage.krx_authorization import bounded
 from donghak_stock_vision.storage.krx_recurring import (
     CALENDAR_POLICY,
+    OWNER_RECOVERY_ATTEMPT,
     POLICY,
     collection_eligible,
     collection_scope,
@@ -594,6 +595,44 @@ def run_once(
         )
 
 
+def recover_date(
+    config: SchedulerConfig,
+    day: date,
+    recovery: FrozenJSON,
+    *,
+    execute: bool = False,
+    client: httpx.Client | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> FrozenJSON:
+    """Use the ordinary capture ledger to spend at most one extra request for a day."""
+    if not execute:
+        at = utc(clock())
+        key = _credential(config)
+        preview = recurring_preview(
+            _daily_plan(_policy(config), day),
+            OWNER_RECOVERY_ATTEMPT,
+            config.reference,
+            None,
+            at,
+            bool(key),
+            credential=key,
+            capture_root=config.path("capture_root"),
+            recovery=recovery,
+        ).to_dict()
+        return FrozenJSON.freeze(preview | {"recovery_grant_pin": recovery.identifier})
+    with _lock(config, ".run.lock"):
+        require(_state(config)["pending"] is None, "resolve_pending_collection_before_recovery")
+        return _run_locked(
+            config,
+            client=client,
+            clock=clock,
+            monotonic=time.monotonic,
+            sleep=time.sleep,
+            target_day=day,
+            recovery=recovery,
+        )
+
+
 def _run_locked(
     config: SchedulerConfig,
     *,
@@ -603,6 +642,7 @@ def _run_locked(
     monotonic: Callable[[], float],
     sleep: Callable[[float], None],
     target_day: date | None = None,
+    recovery: FrozenJSON | None = None,
 ) -> FrozenJSON:
     state = _state(config)
     at = utc(clock())
@@ -663,6 +703,16 @@ def _run_locked(
             if scheduled and (local.hour, local.minute) < (d["hour"], d["minute"]):
                 return finish("skipped", "scheduled_time_not_due")
             prior = next((r for r in state["successes"] if r["day"] == plan.day.isoformat()), None)
+            if recovery is not None:
+                stage = "storage"
+                with closing(OperationalMarketStore(config.path("operational_root"))) as store:
+                    stored = store.connection.execute(
+                        "SELECT 1 FROM market_observations "
+                        "WHERE market='KOSPI' AND trading_date=? LIMIT 1",
+                        (plan.day.isoformat(),),
+                    ).fetchone()
+                if prior or stored is not None:
+                    return finish("skipped", "owner_recovery_day_already_stored")
             if prior:
                 # Revalidate/reimport through the same pinned offline path; no HTTP.
                 attempt = prior.get("attempt", ATTEMPT)
@@ -681,8 +731,12 @@ def _run_locked(
                 if not key:
                     return finish("blocked", "missing_credentials")
                 attempt = (
-                    _recurring_state(config.path("capture_root"), plan, at)["retry_attempt"]
-                    or ATTEMPT
+                    OWNER_RECOVERY_ATTEMPT
+                    if recovery is not None
+                    else (
+                        _recurring_state(config.path("capture_root"), plan, at)["retry_attempt"]
+                        or ATTEMPT
+                    )
                 )
                 attempt_fields = {"attempt": attempt} if attempt != ATTEMPT else {}
                 readiness = recurring_preview(
@@ -694,12 +748,15 @@ def _run_locked(
                     bool(key),
                     credential=key,
                     capture_root=config.path("capture_root"),
+                    recovery=recovery,
                 ).to_dict()
                 diagnostics["request_budget_before"] = dict(
                     used=readiness["locally_used_requests"],
                     limit=readiness["configured_daily_limit"],
                     remaining=readiness["remaining_local_allowance"],
                 )
+                if recovery is not None:
+                    diagnostics["recovery_grant_pin"] = recovery.identifier
                 if readiness["blockers"]:
                     blockers = readiness["blockers"]
                     return finish("blocked", "recurring_policy_blocked")
@@ -732,6 +789,7 @@ def _run_locked(
                         authorization=config.reference,
                         authorization_policy=POLICY,
                         operator_confirmed=True,
+                        recovery=recovery,
                         clock=clock,
                         monotonic=monotonic,
                         sleep=sleep,
@@ -812,6 +870,12 @@ def _run_locked(
         with closing(OperationalMarketStore(config.path("operational_root"))) as store:
             require(store.validate().to_dict()["valid"], "operational_integrity_failure")
         count = result.to_dict()["observation_count"]
+        if recovery is not None:
+            diagnostics.update(
+                raw_sha256=responses[0]["receipt"]["rawSha256"],
+                storage_batch_pin=result.to_dict()["batch_pin"],
+                newly_stored_observations=count,
+            )
         if not any(r["day"] == plan.day.isoformat() for r in state["successes"]):
             state["successes"].append(
                 dict(
