@@ -42,6 +42,20 @@ def add_commands(sub: Any) -> None:
             parser.add_argument("--seconds", type=int, default=240)
             parser.add_argument("--pause-after", type=int, choices=(1,))
 
+    investment = sub.add_parser("investment-research").add_subparsers(dest="action", required=True)
+    for name in ("plan", "run", "report", "publish"):
+        parser = investment.add_parser(name)
+        _scope(parser)
+        if name == "plan":
+            _request_options(parser)
+        if name == "run":
+            parser.add_argument("--seconds", type=int, default=1800)
+            run_mode = parser.add_mutually_exclusive_group()
+            run_mode.add_argument("--pause-after", type=int, choices=(1, 2, 3, 4))
+            run_mode.add_argument("--sensitivity", action="store_true")
+        if name == "publish":
+            parser.add_argument("--output", type=Path, required=True)
+
     validation = sub.add_parser("prospective-validation").add_subparsers(
         dest="action", required=True
     )
@@ -129,6 +143,23 @@ def run(args: argparse.Namespace) -> int:
             result = continuous.run(args.root, args.plan_pin, args.seconds, args.pause_after)
         else:
             result = continuous.report(args.root, args.plan_pin, detailed=args.action == "report")
+    elif args.command == "investment-research":
+        from donghak_stock_vision.storage import investment_research as investment
+
+        if args.action == "plan":
+            result = investment.register(_request(args), args.root, args.plan_pin)
+        elif args.action == "run":
+            result = investment.run(
+                args.root,
+                args.plan_pin,
+                args.seconds,
+                args.pause_after,
+                sensitivity=args.sensitivity,
+            )
+        elif args.action == "publish":
+            result = investment.publish(args.root, args.plan_pin, args.output)
+        else:
+            result = investment.report(args.root, args.plan_pin)
     elif args.command == "prospective-validation":
         from donghak_stock_vision.storage import prospective_validation as validation
 

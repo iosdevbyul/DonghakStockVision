@@ -133,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             "signal-confirmation",
             "experience-distribution",
             "continuous-research",
+            "investment-research",
             "prospective-validation",
             "research-challenger",
         )
@@ -203,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
             "research-challenger",
             "experience-distribution",
             "continuous-research",
+            "investment-research",
             "prospective-validation",
         ):
             from donghak_stock_vision.signal_confirmation_cli import run as run_confirmation
