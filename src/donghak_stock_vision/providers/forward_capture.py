@@ -1,9 +1,12 @@
 """Opt-in bounded HTTP recorder for the original KRX provider, never auto-started."""
 
+import math
+import socket
 import ssl
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -13,6 +16,60 @@ from donghak_stock_vision.data.forward_capture import ForwardCapturePlan
 from donghak_stock_vision.data.krx_backfill import BackfillRequestLimits
 from donghak_stock_vision.providers.base import ProviderError
 from donghak_stock_vision.providers.http import RequestGate, RetryingHTTP
+
+RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def transport_failure(error: httpx.TransportError) -> dict[str, str | None]:
+    """Project fixed exception labels without request, message, URL or header content."""
+    root: BaseException | None = error
+    network = None
+    for _ in range(8):
+        if root is None:
+            break
+        if isinstance(root, socket.gaierror):
+            network = "dns"
+            break
+        if isinstance(root, ssl.SSLCertVerificationError):
+            network = "tls_certificate"
+            break
+        if isinstance(root, ssl.SSLError):
+            network = "tls"
+            break
+        root = root.__cause__ or root.__context__
+    types = (
+        (httpx.ConnectTimeout, "connect_timeout", "connect"),
+        (httpx.ReadTimeout, "read_timeout", "read"),
+        (httpx.WriteTimeout, "write_timeout", "write"),
+        (httpx.PoolTimeout, "pool_timeout", "pool"),
+        (httpx.ConnectError, "connect_error", None),
+        (httpx.ReadError, "read_error", None),
+        (httpx.WriteError, "write_error", None),
+        (httpx.RemoteProtocolError, "remote_protocol_error", None),
+    )
+    kind, timeout = next(
+        ((k, t) for cls, k, t in types if isinstance(error, cls)), ("transport_error", None)
+    )
+    return dict(exception_type=kind, timeout_phase=timeout, network_category=network)
+
+
+def retry_after_seconds(value: str, at: datetime) -> float:
+    if len(value) > 128:
+        raise ProviderError("unsupported_retry_after")
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        delay = float(value)
+    else:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.utcoffset() is None:
+                raise ValueError
+            delay = max(0.0, (date - at).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            raise ProviderError("unsupported_retry_after") from None
+    if not math.isfinite(delay):
+        raise ProviderError("unsupported_retry_after")
+    return delay
 
 
 def capture_client(*, transport: httpx.BaseTransport | None = None) -> httpx.Client:
@@ -149,8 +206,9 @@ class CaptureHTTP(RetryingHTTP):
                             raise ProviderError("response_byte_budget")
                     self.guard()
                     metadata["complete"] = True
-            except httpx.TransportError:
+            except httpx.TransportError as error:
                 metadata["error"] = "network_transport_error"
+                metadata["transport_failure"] = transport_failure(error)
             except ProviderError as error:
                 metadata["error"] = str(error)
             completed = self.now()
@@ -165,17 +223,14 @@ class CaptureHTTP(RetryingHTTP):
             status = metadata["http_status"]
             reason = metadata["error"] or f"HTTP_{status}"
             retryable = reason == "network_transport_error" or (
-                metadata["complete"] and status in {408, 429, 500, 502, 503, 504}
+                metadata["complete"] and status in RETRYABLE_STATUS
             )
             if not retryable or index + 1 == self.attempts:
                 raise ProviderError(reason)
             delay = max(float(self.plan.interval_seconds), float(2**index))
             retry_after = metadata["headers"].get("retry-after")
             if retry_after is not None:
-                try:
-                    delay = max(delay, float(retry_after))
-                except ValueError:
-                    raise ProviderError("unsupported_retry_after") from None
+                delay = max(delay, retry_after_seconds(retry_after, completed))
             if not 0 <= delay <= 60 or self.monotonic() + delay >= self.deadline:
                 raise ProviderError("retry_budget_exhausted")
             self.sleep(delay)

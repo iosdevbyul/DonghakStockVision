@@ -342,6 +342,53 @@ def _state(config: SchedulerConfig) -> dict[str, Any]:
     return d
 
 
+def _capture_diagnostics(
+    root: Path, plan: ForwardCapturePlan, attempt: str, pin: str, owner: dict[str, Any]
+) -> list[dict[str, Any]]:
+    from donghak_stock_vision.storage.forward_capture import readback
+    from donghak_stock_vision.storage.krx_operations_diagnostics import capture_attempts
+
+    return capture_attempts(owner, body_at=lambda i: readback(root, plan, attempt, pin, i))
+
+
+def recent_captures(config: SchedulerConfig) -> list[dict[str, Any]]:
+    """Replay the most recent capture pointers from the scheduler's pinned state."""
+    from donghak_stock_vision.storage.forward_capture import DB, _connection
+
+    refs = _state(config)["captures"][-8:]
+    if not refs:
+        return []
+    root = config.path("capture_root")
+    if not (root / DB).exists():
+        return []
+    results = []
+    with closing(_connection(root)) as db:
+        for ref in refs:
+            row = db.execute(
+                "SELECT i.plan,i.attempt FROM forward_intents i JOIN forward_manifests m "
+                "USING(capture_id) WHERE m.pin=?",
+                (ref["capture_pin"],),
+            ).fetchone()
+            require(row is not None, "scheduler_capture_manifest_missing")
+            plan = ForwardCapturePlan.from_dict(FrozenJSON(row[0]).to_dict())
+            require(
+                plan.document.identifier == ref["plan_pin"]
+                and plan.day.isoformat() == ref["day"]
+                and row[1] == ref.get("attempt", ATTEMPT),
+                "scheduler_capture_history_identity",
+            )
+            manifest = verify_capture(root, plan, row[1], ref["capture_pin"]).to_dict()
+            results.append(
+                dict(
+                    trading_date=ref["day"],
+                    capture_pin=ref["capture_pin"],
+                    attempt=row[1],
+                    attempts=_capture_diagnostics(root, plan, row[1], ref["capture_pin"], manifest),
+                )
+            )
+    return results
+
+
 def _credential(config: SchedulerConfig) -> str:
     key = os.environ.get("KRX_API_KEY", "")
     file = config.document.to_dict()["credentials_file"]
@@ -563,9 +610,10 @@ def _run_locked(
     origin = None
     stage = "policy"
     blockers: list[str] = []
+    diagnostics: dict[str, Any] = {}
 
     def finish(outcome: str, reason: str, count: int = 0) -> FrozenJSON:
-        result = dict(
+        result: dict[str, Any] = dict(
             version="krx_scheduler_run_v1",
             at=utc(clock()).isoformat(),
             started_at=at.isoformat(),
@@ -580,6 +628,8 @@ def _run_locked(
             paper_execution_eligible=False,
             execution_authorized=False,
         )
+        if diagnostics:
+            result["diagnostics"] = diagnostics
         state["last_run"] = result
         _save(config, "state.json", state)
         return FrozenJSON.freeze(result)
@@ -645,6 +695,11 @@ def _run_locked(
                     credential=key,
                     capture_root=config.path("capture_root"),
                 ).to_dict()
+                diagnostics["request_budget_before"] = dict(
+                    used=readiness["locally_used_requests"],
+                    limit=readiness["configured_daily_limit"],
+                    remaining=readiness["remaining_local_allowance"],
+                )
                 if readiness["blockers"]:
                     blockers = readiness["blockers"]
                     return finish("blocked", "recurring_policy_blocked")
@@ -715,7 +770,16 @@ def _run_locked(
                 )
             )
             _save(config, "state.json", state)
-        responses = owner.to_dict()["responses"]
+        manifest = owner.to_dict()
+        responses = manifest["responses"]
+        diagnostics.update(
+            capture_pin=pin,
+            attempt=attempt,
+            attempts=_capture_diagnostics(
+                config.path("capture_root"), plan, attempt, pin, manifest
+            ),
+        )
+        diagnostics["requests_this_run"] = 0 if prior or pending else len(responses)
         if (
             len(responses) != 1
             or responses[0]["metadata"]["http_status"] != 200
@@ -730,6 +794,7 @@ def _run_locked(
                 and plan.full_market_scope.calendar_backed
                 and empty_market_capture(config.path("capture_root"), plan, owner)
             ):
+                diagnostics["attempts"][0]["category"] = "data_not_published"
                 return finish("skipped", "provider_daily_prices_not_published")
             return finish("failed", "invalid_market_response")
         result = ingest_capture(
