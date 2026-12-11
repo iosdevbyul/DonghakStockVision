@@ -65,6 +65,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument(
         "--research-lab-read-token-env", help="approved R7 reader token environment variable"
     )
+    result.add_argument("--investment-publication", type=Path)
+    result.add_argument("--investment-publication-sha256")
     result.add_argument("--direction-publication", type=Path)
     result.add_argument("--direction-publication-sha256")
     result.add_argument(
@@ -177,6 +179,25 @@ def main(argv: list[str] | None = None) -> None:
             )
         except (ValueError, OSError):
             raise SystemExit("direction publication or approved credential unavailable") from None
+    investment_publication = None
+    if args.investment_publication is not None or args.investment_publication_sha256 is not None:
+        if not all(
+            (args.investment_publication, args.investment_publication_sha256, direction_authorize)
+        ):
+            parser().error(
+                "investment evidence requires a pinned publication and direction read access"
+            )
+        from functools import partial
+
+        from donghak_stock_vision.api.investment_research_routes import read_publication
+
+        investment_publication = partial(
+            read_publication, args.investment_publication, args.investment_publication_sha256
+        )
+        try:
+            investment_publication()
+        except (ValueError, OSError):
+            raise SystemExit("investment research publication unavailable") from None
     krx_diagnostics_reports = None
     krx_diagnostics_guard = None
     if args.krx_diagnostics_config is not None or args.krx_diagnostics_config_pin is not None:
@@ -454,6 +475,28 @@ def main(argv: list[str] | None = None) -> None:
         ai_authorize = ScopedBearerAuthority(
             [(e["secret"], Principal(e["subject"], frozenset(e["scopes"]))) for e in entries]
         )
+    if investment_publication is not None:
+        from donghak_stock_vision.api.investment_research_routes import router as investment_router
+        from donghak_stock_vision.storage.krx_operations_diagnostics import summarize
+
+        assert direction_reader is not None and direction_authorize is not None
+        diagnostics_reports = krx_diagnostics_reports
+
+        def investment_diagnostics() -> dict[str, Any]:
+            assert diagnostics_reports is not None
+            backlog, preflight = diagnostics_reports()
+            return summarize(backlog, preflight)
+
+        investment_routes = investment_router(
+            investment_publication,
+            direction_reader,
+            direction_authorize,
+            investment_diagnostics if diagnostics_reports is not None else None,
+        )
+        if supplemental_routes is None:
+            supplemental_routes = investment_routes
+        else:
+            supplemental_routes.include_router(investment_routes)
     app = create_app(
         reader,
         ai_management=ai_management,
