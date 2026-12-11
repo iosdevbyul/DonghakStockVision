@@ -596,7 +596,10 @@ def _rolling_challenger(
     request: dict[str, Any],
     journal: Path,
     pins: Path,
-    streams: list[dict[str, Any]],
+    recording: dict[str, Any],
+    *,
+    streams: list[dict[str, Any]] | None = None,
+    previous: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     from donghak_stock_vision.storage import challenger_shadow, prospective_validation
     from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
@@ -618,7 +621,18 @@ def _rolling_challenger(
             and value["registration"] == registration,
             "handoff_challenger_binding_mismatch",
         )
-        readiness = challenger_shadow.readiness(owner, request)
+        if previous is not None:
+            readiness = previous["readiness"]
+        elif reason := recording.get("reason"):
+            readiness = dict(
+                readiness="BLOCKED",
+                blockers=[reason],
+                isolated_preview=False,
+                recorded=False,
+                checked_at=now().isoformat(),
+            )
+        else:
+            readiness = challenger_shadow.readiness(owner, request)
         validation = None
         if "validation_plan" in value:
             validation = Path(value["validation_plan"]), Path(value["validation_pin"])
@@ -633,14 +647,17 @@ def _rolling_challenger(
                 readiness = readiness | dict(
                     readiness="BLOCKED", blockers=["r17_independent_calendar_mismatch"]
                 )
-        created = 0
-        head = _rolling_head(journal, pins)
-        if readiness["readiness"] == "AWAITING_PAIRED_R12" and head != GENESIS:
+        created = previous["created"] if previous is not None else 0
+        if previous is None and readiness["readiness"] == "AWAITING_PAIRED_R12":
+            head = _rolling_head(journal, pins)
+        else:
+            head = GENESIS
+        if head != GENESIS:
             result = challenger_shadow.record(
                 root, pin, request, journal, pins / f"head-{head}.pin"
             )
             created = result["created"]
-        for stream in streams:
+        for stream in streams or ():
             challenger_shadow.resolve(
                 root, pin, request, Path(stream["journal"]), Path(stream["head_pin_file"])
             )
@@ -657,7 +674,13 @@ def _rolling_challenger(
         _retain(path, report.payload_json, 4 * 1024**2)
         fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
         publish_r12_head(root, path, fingerprint, now().isoformat())
-        return dict(state=readiness["readiness"], created=created, publication_sha256=fingerprint)
+        return dict(
+            state=readiness["readiness"],
+            readiness=readiness,
+            created=created,
+            pending=publication["counts"]["pending"],
+            publication_sha256=fingerprint,
+        )
     except (ValueError, OSError, KeyError, TypeError, sqlite3.Error) as error:
         return dict(state="BLOCKED", reason=_r12_reason(error))
 
@@ -765,8 +788,19 @@ def _rolling_forecast(
         result = direction_shadow.record(d, journal, head, intents, pins)
     except (ValueError, OSError, sqlite3.Error) as error:
         result["reason"] = _r12_reason(error)
+    # Seal the current forecast before replaying older outcomes, which can take minutes.
+    challenger = _rolling_challenger(config, d, journal, pins, result)
     outcomes, streams = _r12_rolling_outcomes(d, root, request_path, request_pin)
-    challenger = _rolling_challenger(config, d, journal, pins, streams)
+    if challenger is not None and challenger.get("pending") and streams:
+        challenger = _rolling_challenger(
+            config,
+            d,
+            journal,
+            pins,
+            result,
+            streams=streams,
+            previous=challenger,
+        )
     extension = dict(challenger=challenger) if challenger is not None else {}
     if not streams and "reason" in result:
         return dict(
