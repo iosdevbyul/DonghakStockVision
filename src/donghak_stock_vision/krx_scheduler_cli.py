@@ -126,17 +126,21 @@ def run(args: argparse.Namespace) -> int:
         getattr(args, "recovery_authorization", None),
         getattr(args, "recovery_authorization_pin", None),
     )
-    approval = (args.recovery_scope_date, args.recovery_operator, args.recovery_expires)
+    scope_dates = getattr(args, "recovery_scope_date", None)
+    operator = getattr(args, "recovery_operator", None)
+    expires = getattr(args, "recovery_expires", None)
     if args.action == "recovery-authority":
         from donghak_stock_vision.storage.krx_recovery_authority import recovery_authority
 
-        _, grant_path, pin_path = recovery_args
+        day, grant_path, pin_path = recovery_args
         if (
-            not all(approval)
+            not scope_dates
+            or not operator
+            or expires is None
             or args.execute
             or args.scheduled
             or args.allow_network
-            or args.recovery_date is not None
+            or day is not None
             or bool(args.apply) != bool(args.confirm_operator_authorization)
             or any(path is not None for path in (grant_path, pin_path)) != args.apply
             or (args.apply and (grant_path is None or pin_path is None))
@@ -150,15 +154,15 @@ def run(args: argparse.Namespace) -> int:
             destination = (grant_path, pin_path)
         authority = recovery_authority(
             config,
-            args.recovery_scope_date,
-            args.recovery_operator,
+            scope_dates,
+            operator,
             datetime.now(UTC),
-            args.recovery_expires,
+            expires,
             destination=destination,
         )
         print(FrozenJSON.freeze(authority).payload_json)
         return int(bool(authority["blockers"]))
-    if any(value is not None for value in approval):
+    if any(value is not None for value in (scope_dates, operator, expires)):
         raise ValueError("local_recovery_approval_options_require_recovery_authority")
     if args.action == "recover-date":
         from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
