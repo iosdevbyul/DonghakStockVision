@@ -56,6 +56,18 @@ def add_commands(sub: Any) -> None:
         if name == "publish":
             parser.add_argument("--output", type=Path, required=True)
 
+    production = sub.add_parser("production-research").add_subparsers(dest="action", required=True)
+    for name in ("plan", "run", "status", "publish"):
+        parser = production.add_parser(name)
+        _scope(parser)
+        if name == "plan":
+            _request_options(parser)
+        if name == "run":
+            parser.add_argument("--seconds", type=int, default=3600)
+            parser.add_argument("--pause", action="store_true")
+        if name == "publish":
+            parser.add_argument("--output", type=Path, required=True)
+
     validation = sub.add_parser("prospective-validation").add_subparsers(
         dest="action", required=True
     )
@@ -160,6 +172,17 @@ def run(args: argparse.Namespace) -> int:
             result = investment.publish(args.root, args.plan_pin, args.output)
         else:
             result = investment.report(args.root, args.plan_pin)
+    elif args.command == "production-research":
+        from donghak_stock_vision.storage import continuous_operations as operation
+
+        if args.action == "plan":
+            result = operation.register(_request(args), args.root, args.plan_pin)
+        elif args.action == "run":
+            result = operation.run(args.root, args.plan_pin, args.seconds, pause=args.pause)
+        elif args.action == "publish":
+            result = operation.publish(args.root, args.plan_pin, args.output)
+        else:
+            result = operation.report(args.root, args.plan_pin)
     elif args.command == "prospective-validation":
         from donghak_stock_vision.storage import prospective_validation as validation
 

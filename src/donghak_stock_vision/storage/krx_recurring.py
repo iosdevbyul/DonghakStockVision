@@ -9,6 +9,7 @@ from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.historical_readiness import CalendarMonthSource
 from donghak_stock_vision.backtest.validation import fields, require, sha, text, utc
 from donghak_stock_vision.data.forward_capture import ForwardCapturePlan, FullMarketScope
+from donghak_stock_vision.data.krx_service_contract import LEGACY_LAST_SERVICE_DAY
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.storage.krx_authorization import (
     OPERATOR_ACK,
@@ -116,8 +117,10 @@ def collection_scope(policy: dict[str, Any]) -> FullMarketScope:
 def collection_eligible(policy: dict[str, Any], day: date, at: datetime) -> bool:
     local = utc(at).astimezone(SEOUL)
     age = (local.date() - day).days
-    return 1 <= age <= observation_lag(policy) and (
-        policy["version"] != CALENDAR_POLICY or age > 1 or local.time() >= time(8)
+    return (
+        (policy.get("transport") != "provider_https" or local.date() <= LEGACY_LAST_SERVICE_DAY)
+        and 1 <= age <= observation_lag(policy)
+        and (policy["version"] != CALENDAR_POLICY or age > 1 or local.time() >= time(8))
     )
 
 
@@ -233,6 +236,11 @@ def verify_recurring_authorization(
     )
     sha(d["credential_sha256"])
     review_time(policy, at)
+    require(
+        d["transport"] != "provider_https"
+        or utc(at).astimezone(SEOUL).date() <= LEGACY_LAST_SERVICE_DAY,
+        "krx_legacy_provider_service_ended",
+    )
     require(
         collection_eligible(d, plan.day, at),
         "outside_recurring_forward_observation_lag",

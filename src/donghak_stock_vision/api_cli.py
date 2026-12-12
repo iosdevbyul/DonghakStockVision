@@ -67,6 +67,8 @@ def parser() -> argparse.ArgumentParser:
     )
     result.add_argument("--investment-publication", type=Path)
     result.add_argument("--investment-publication-sha256")
+    result.add_argument("--continuous-operations-publication", type=Path)
+    result.add_argument("--continuous-operations-publication-sha256")
     result.add_argument("--direction-publication", type=Path)
     result.add_argument("--direction-publication-sha256")
     result.add_argument(
@@ -198,6 +200,34 @@ def main(argv: list[str] | None = None) -> None:
             investment_publication()
         except (ValueError, OSError):
             raise SystemExit("investment research publication unavailable") from None
+    operations_publication = None
+    if (
+        args.continuous_operations_publication is not None
+        or args.continuous_operations_publication_sha256 is not None
+    ):
+        if not all(
+            (
+                args.continuous_operations_publication,
+                args.continuous_operations_publication_sha256,
+                investment_publication,
+            )
+        ):
+            parser().error(
+                "continuous operations requires both pins and authenticated investment API"
+            )
+        from functools import partial
+
+        from donghak_stock_vision.api.investment_research_routes import read_operations_publication
+
+        operations_publication = partial(
+            read_operations_publication,
+            args.continuous_operations_publication,
+            args.continuous_operations_publication_sha256,
+        )
+        try:
+            operations_publication()
+        except (OSError, ValueError):
+            raise SystemExit("continuous operations publication unavailable") from None
     krx_diagnostics_reports = None
     krx_diagnostics_guard = None
     if args.krx_diagnostics_config is not None or args.krx_diagnostics_config_pin is not None:
@@ -492,6 +522,7 @@ def main(argv: list[str] | None = None) -> None:
             direction_reader,
             direction_authorize,
             investment_diagnostics if diagnostics_reports is not None else None,
+            operations_publication,
         )
         if supplemental_routes is None:
             supplemental_routes = investment_routes

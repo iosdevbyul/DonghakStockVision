@@ -16,6 +16,7 @@ import httpx
 from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import fields, require, sha, utc
 from donghak_stock_vision.data.forward_capture import ForwardCapturePlan
+from donghak_stock_vision.data.krx_service_contract import provider_status
 from donghak_stock_vision.data.schema import SEOUL
 from donghak_stock_vision.providers.base import ProviderError
 from donghak_stock_vision.storage.forward_capture import DB as CAPTURE_DB
@@ -224,6 +225,7 @@ def backlog(config: SchedulerConfig, at: datetime, *, capture_history: bool = Fa
     lag = observation_lag(policy)
     today = utc(at).astimezone(SEOUL).date()
     last_session = scope.permitted_days[-1]
+    service = provider_status(policy, at)
     calendar_through = (
         min(
             (scope.valid_until.astimezone(SEOUL).date() - timedelta(days=1)),
@@ -267,6 +269,8 @@ def backlog(config: SchedulerConfig, at: datetime, *, capture_history: bool = Fa
             continue
         age = (today - day).days
         if age > lag:
+            expired.append(day.isoformat())
+        elif service.get("provider_service_ended") and day < today:
             expired.append(day.isoformat())
         elif not collection_eligible(policy, day, at):
             future.append(day.isoformat())
@@ -341,6 +345,7 @@ def backlog(config: SchedulerConfig, at: datetime, *, capture_history: bool = Fa
                 else None
             ),
             latest_persisted_trading_date=storage["latest_trading_date"],
+            **service,
             **(
                 dict(
                     calendar_through=calendar_through.isoformat(),

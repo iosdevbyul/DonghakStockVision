@@ -59,6 +59,25 @@ def test_simulation_reserves_pre_entry_and_marks_unfillable_exit() -> None:
     assert unavailable["blocked"] == "unfilled_scheduled_exit"
     assert unavailable["cumulative"] is unavailable["ending"] is None
 
+    grace_day = "2025-03-07"
+    bars[grace_day, "001620"] = _bar(grace_day, 1050)
+    delayed = backtest(
+        rows,
+        bars,
+        [*days, grace_day],
+        "a" * 64,
+        "top",
+        "fixed",
+        "base",
+        exit_grace_sessions=2,
+    )
+    assert delayed["blocked"] is None
+    assert delayed["delayed_exits"] == 1
+    assert delayed["trades"][0]["target"] == days[2]
+    assert delayed["trades"][0]["exit"] == grace_day
+    assert delayed["curve"][-2]["timestamp"].startswith(days[2])
+    assert float(delayed["curve"][-2]["total_equity"]) > 10_000_000
+
 
 def test_rank_does_not_drop_neutral_and_keeps_missing_outcomes_separate() -> None:
     rows = [

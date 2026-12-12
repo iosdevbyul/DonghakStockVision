@@ -182,6 +182,15 @@ def test_owner_recovery_spends_one_request_after_two_pinned_failures(
         grant | {"failed_capture_pins": {day.isoformat(): ["a" * 64, "b" * 64]}}
     )
     good = FrozenJSON.freeze(grant)
+    from donghak_stock_vision.storage.krx_recovery_authority import recovery_authority
+
+    auth = recovery_authority(
+        config, [day], policy["operator_id"], stamp, stamp + timedelta(hours=1)
+    )
+    assert auth["registered"] is False and auth["blockers"] == {}
+    assert len(calls) == 2
+    with pytest.raises(ValueError, match="owner_recovery_operator_mismatch"):
+        recovery_authority(config, [day], "other", stamp, stamp + timedelta(hours=1))
     with client(calls) as http:
         rejected = recover_date(config, day, bad, execute=True, client=http, clock=lambda: stamp)
         assert rejected.to_dict()["blockers"] == ["owner_recovery_failed_capture_pin_mismatch"]

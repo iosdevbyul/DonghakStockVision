@@ -86,3 +86,18 @@ Grafana `13.2.3`은 OSS 이미지 `grafana/grafana`를 사용합니다. Grafana�
 - [Prometheus Docker 설치](https://prometheus.io/docs/prometheus/latest/installation/)
 - [Grafana OSS Docker 설치](https://grafana.com/docs/grafana/latest/setup-grafana/installation/docker/)
 - [Grafana provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/)
+
+## DonghakStockVision 읽기 전용 지표
+
+R24의 `GET /api/v1/research/investment/metrics`는 같은 호스트의 `research:read`
+Bearer 권한을 요구한다. 시장 데이터는 기존 KRX 진단에서 읽고, 연구 값은 운영자가
+PIN으로 지정한 R24 publication 시점의 값이다. 예제 Prometheus 설정은 호스트
+loopback 스크레이퍼를 위한 것이며 패스는 실제 비공개 credential 파일로 지정한다.
+샘플의 두 분 주기와 45초 timeout은 기존 원본 검증 진단을 포함한다.
+샘플 토큰이나 실제 토큰을 Git에 저장하지 않는다.
+
+기존 Docker Compose의 Prometheus는 자체 지표 설정으로 기동한다. Grafana가
+`monitoring/grafana/dashboards`를 provision하며 승인된 로컬 Prometheus가
+`dsv_*` 지표를 실제 scrape하는 경우 해당 데이터를 표시한다. 컨테이너에서 호스트
+API에 접근하려면 해당 환경에서 loopback과 기존 인증 정책을 충족하는 경로가 필요하다.
+[실제 확인과 운영 절차](r24-production-readiness-continuous-learning.md)
