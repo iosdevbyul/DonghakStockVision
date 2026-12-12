@@ -27,6 +27,7 @@ def add_commands(sub: Any) -> None:
             "backlog",
             "run-due",
             "recover-date",
+            "recovery-authority",
             "bind-challenger",
             "forecast-latest",
             "register-completion",
@@ -48,6 +49,9 @@ def add_commands(sub: Any) -> None:
     cmd.add_argument("--capture-pin")
     cmd.add_argument("--batch-pin")
     cmd.add_argument("--recovery-date", type=date.fromisoformat)
+    cmd.add_argument("--recovery-scope-date", type=date.fromisoformat, action="append")
+    cmd.add_argument("--recovery-operator")
+    cmd.add_argument("--recovery-expires", type=datetime.fromisoformat)
     cmd.add_argument("--recovery-authorization", type=Path)
     cmd.add_argument("--recovery-authorization-pin", type=Path)
     cmd.add_argument("--challenger-root", type=Path)
@@ -122,6 +126,40 @@ def run(args: argparse.Namespace) -> int:
         getattr(args, "recovery_authorization", None),
         getattr(args, "recovery_authorization_pin", None),
     )
+    approval = (args.recovery_scope_date, args.recovery_operator, args.recovery_expires)
+    if args.action == "recovery-authority":
+        from donghak_stock_vision.storage.krx_recovery_authority import recovery_authority
+
+        _, grant_path, pin_path = recovery_args
+        if (
+            not all(approval)
+            or args.execute
+            or args.scheduled
+            or args.allow_network
+            or args.recovery_date is not None
+            or bool(args.apply) != bool(args.confirm_operator_authorization)
+            or any(path is not None for path in (grant_path, pin_path)) != args.apply
+            or (args.apply and (grant_path is None or pin_path is None))
+        ):
+            raise ValueError(
+                "recovery_authority_requires_owner_scope_and_explicit_local_registration"
+            )
+        destination: tuple[Path, Path] | None = None
+        if args.apply:
+            assert grant_path is not None and pin_path is not None
+            destination = (grant_path, pin_path)
+        authority = recovery_authority(
+            config,
+            args.recovery_scope_date,
+            args.recovery_operator,
+            datetime.now(UTC),
+            args.recovery_expires,
+            destination=destination,
+        )
+        print(FrozenJSON.freeze(authority).payload_json)
+        return int(bool(authority["blockers"]))
+    if any(value is not None for value in approval):
+        raise ValueError("local_recovery_approval_options_require_recovery_authority")
     if args.action == "recover-date":
         from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
         from donghak_stock_vision.storage.krx_backfill import read_pin

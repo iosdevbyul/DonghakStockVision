@@ -22,7 +22,9 @@ def summarize(
     enabled = backlog["enabled"]
     if type(enabled) is not bool:
         raise ValueError("invalid scheduler enablement")
-    if pending is not None:
+    if backlog.get("provider_service_ended"):
+        status = "provider_service_ended"
+    elif pending is not None:
         status = "pending_review"
     elif unverified or reserved:
         status = "evidence_review_required"
@@ -57,6 +59,21 @@ def summarize(
         "paperExecutionEligible": False,
     }
 
+    if "provider_service_through" in backlog:
+        result.update(
+            providerContract={
+                "serviceThrough": backlog["provider_service_through"],
+                "keyIssuanceEnds": backlog["provider_key_issuance_ends"],
+                "accountPolicyValidUntil": backlog["account_policy_valid_until"],
+                "calendarThrough": backlog.get("calendar_through"),
+                "serviceEnded": backlog["provider_service_ended"],
+                "notice": backlog["provider_notice"],
+                "replacementReference": backlog["replacement_reference"],
+                "replacementMeetsForecastCutoff": backlog[
+                    "replacement_meets_existing_forecast_cutoff"
+                ],
+            }
+        )
     recent = backlog.get("recent_captures", [])
     attempts = [row for captured in recent for row in captured["attempts"]]
     failures = 0

@@ -195,12 +195,15 @@ def backtest(
     arm: str,
     model: str,
     scenario: str,
+    *,
+    exit_grace_sessions: int = 0,
 ) -> dict[str, Any]:
     require(
         scenario in SCENARIOS
         and arm in ("cash", "equal", "direction", "regime", "top", "weighted", "weighted_tilt"),
         "r22_backtest_catalog",
     )
+    require(exit_grace_sessions in (0, 1, 2), "r24_exit_grace_bound")
     days = anchors(rows)
     require(bool(days) and sessions == sorted(set(sessions)), "r22_backtest_sessions")
     cash = INITIAL
@@ -212,15 +215,23 @@ def backtest(
     notional_sum = Decimal(0)
     costs = Decimal(0)
     rejected = 0
+    delayed = 0
+    skipped = 0
+    previous_exit = ""
     for panel in days:
         first = panel[0]
         day, entry, target = (first[k] for k in ("input_day", "entry", "target"))
+        if day <= previous_exit:
+            skipped += 1
+            continue
         path = [s for s in sessions if day <= s <= target]
         require(
             len(path) == first["horizon"] + 2 and path[:2] == [day, entry] and path[-1] == target,
             "r22_delayed_close_calendar",
         )
-        state = _account(cash, day, target, owner, scenario)
+        if exit_grace_sessions:
+            path.extend([s for s in sessions if s > target][:exit_grace_sessions])
+        state = _account(cash, day, path[-1], owner, scenario)
         positions = []
         # Freeze selection, quantities and limits from the input session.
         for r, weight in _select(panel, arm, model):
@@ -285,11 +296,13 @@ def backtest(
             if any(b is None for b in values.values()):
                 blocked = "missing_held_mark"
                 break
-            if current == target:
-                for ticker, (qty, basis, row, purchase) in held.items():
+            if current >= target:
+                for ticker, (qty, basis, row, purchase) in tuple(held.items()):
                     b = values[ticker]
                     assert b is not None
                     if b.volume < qty * 100:
+                        if exit_grace_sessions:
+                            continue
                         blocked = "unfilled_scheduled_exit"
                         break
                     price, notional, fee, tax = _fill_amount(b.close, qty, OrderSide.SELL, scenario)
@@ -319,6 +332,8 @@ def backtest(
                         effective=at,
                         known=at,
                     )
+                    del held[ticker]
+                    delayed += int(current > target)
                     pnl = notional - fee - tax - basis
                     gross = (Decimal(b.close) - purchase) * qty
                     notional_sum += notional
@@ -329,6 +344,7 @@ def backtest(
                             input_day=day,
                             entry=entry,
                             target=target,
+                            **({"exit": current} if exit_grace_sessions else {}),
                             pnl=float(pnl),
                             gross=float(gross),
                             return_net=float(pnl / basis),
@@ -342,16 +358,23 @@ def backtest(
                     )
                 if blocked:
                     break
-                market_value = Decimal(0)
-            else:
-                market_value = sum(
-                    (Decimal(b.close) * held[t][0] for t, b in values.items() if b is not None),
-                    Decimal(0),
-                )
+            market_value = sum(
+                (
+                    Decimal(b.close) * held[t][0]
+                    for t, b in values.items()
+                    if t in held and b is not None
+                ),
+                Decimal(0),
+            )
             cash = Decimal(state.to_dict()["available_cash_krw"])
             equity = cash + market_value
             marks[current] = float(equity)
             exposures[current] = float(market_value / equity) if equity else 0.0
+            if current >= target and not held:
+                previous_exit = current
+                break
+        if exit_grace_sessions and held and blocked is None:
+            blocked = "exit_grace_exhausted"
         blocks.append(dict(input_day=day, opening=float(opening), sealed_ledger=state.identifier))
         if blocked:
             break
@@ -381,6 +404,15 @@ def backtest(
     bad = [t for t in trades if t["pnl"] < 0]
     mdd = drawdown(curve, {"ratio_quantum": "0.00000001", "ratio_rounding": "half_up"})
     return dict(
+        **(
+            dict(
+                exit_grace_sessions=exit_grace_sessions,
+                delayed_exits=delayed,
+                opportunities_skipped_while_held=skipped,
+            )
+            if exit_grace_sessions
+            else {}
+        ),
         arm=arm,
         model=model,
         scenario=scenario,

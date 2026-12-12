@@ -92,6 +92,8 @@ R12–R16 direction forecasts use input session T, entry at the following sessio
 - **R20 — Independent prospective validation:** accumulate immutable future forecasts and evaluate after maturity; can progress in parallel.
 - **R21–R23 — Expansion, investment-strategy research and continuous integration:** conditional on evidence, rights and user approval; no automatic trading.
 
+R24 prepares bounded follow-up research, verified KRX recovery, authenticated operational metrics, and release checks. See the [R24 operations guide](docs/r24-production-readiness-continuous-learning.md).
+
 See [official research roadmap](roadmap.md) and [agent rules](AGENTS.md) for approved scope. These proposed follow-ups do not supersede those contracts.
 
 ## Usage and technical reference
