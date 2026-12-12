@@ -84,6 +84,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--supplemental-market-root", type=Path)
     result.add_argument("--supplemental-krx-root", type=Path)
     result.add_argument("--supplemental-read-token-env")
+    result.add_argument("--provider-migration-publication", type=Path)
+    result.add_argument("--provider-migration-publication-sha256")
     result.add_argument("--direction-only", action="store_true")
     result.add_argument("--ai-management-root", type=Path)
     result.add_argument("--ai-model-config", type=Path)
@@ -98,11 +100,16 @@ def main(argv: list[str] | None = None) -> None:
     load_dotenv()
     args = parser().parse_args(argv)
     supplemental_routes = None
+    if bool(args.provider_migration_publication) != bool(
+        args.provider_migration_publication_sha256
+    ):
+        parser().error("provider migration publication and SHA are required together")
     if any(
         (
             args.supplemental_market_root,
             args.supplemental_krx_root,
             args.supplemental_read_token_env,
+            args.provider_migration_publication,
         )
     ):
         if (
@@ -114,6 +121,9 @@ def main(argv: list[str] | None = None) -> None:
                 "supplemental market data requires a private root, token env and loopback"
             )
         from donghak_stock_vision.ai_model_routes import Principal, ScopedBearerAuthority
+        from donghak_stock_vision.api.supplemental_market_routes import (
+            read_migration_publication,
+        )
         from donghak_stock_vision.api.supplemental_market_routes import (
             router as supplemental_router,
         )
@@ -127,10 +137,20 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 ],
             )
+            migration = None
+            if args.provider_migration_publication is not None:
+                migration = (
+                    args.provider_migration_publication,
+                    args.provider_migration_publication_sha256,
+                )
+                read_migration_publication(*migration)
             supplemental_routes = supplemental_router(
-                args.supplemental_market_root, supplemental_authorize, args.supplemental_krx_root
+                args.supplemental_market_root,
+                supplemental_authorize,
+                args.supplemental_krx_root,
+                migration,
             )
-        except ValueError:
+        except (OSError, ValueError):
             raise SystemExit("supplemental approved credential unavailable") from None
 
     direction_reader = None
@@ -527,7 +547,12 @@ def main(argv: list[str] | None = None) -> None:
         if supplemental_routes is None:
             supplemental_routes = investment_routes
         else:
-            supplemental_routes.include_router(investment_routes)
+            from fastapi import APIRouter
+
+            included = APIRouter()
+            included.include_router(supplemental_routes)
+            included.include_router(investment_routes)
+            supplemental_routes = included
     app = create_app(
         reader,
         ai_management=ai_management,

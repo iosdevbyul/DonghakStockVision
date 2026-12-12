@@ -40,6 +40,27 @@ def add_commands(sub: Any) -> None:
         if name == "compare":
             cmd.add_argument("--krx-root", type=Path, required=True)
             cmd.add_argument("--record", action="store_true")
+    migration = views.add_parser("migration-status")
+    migration.add_argument("--root", type=Path, required=True)
+    migration.add_argument("--krx-root", type=Path, required=True)
+    migration.add_argument("--start", type=date.fromisoformat, required=True)
+    migration.add_argument("--end", type=date.fromisoformat, required=True)
+    migration.add_argument("--candidate-proof", type=Path)
+    migration.add_argument("--candidate-proof-pin", type=Path)
+    migration.add_argument("--output", type=Path)
+    for name in ("candidate-capture", "candidate-compare"):
+        cmd = views.add_parser(name)
+        cmd.add_argument("--root", type=Path, required=True)
+        cmd.add_argument("--grant", type=Path, required=True)
+        cmd.add_argument("--grant-pin-file", type=Path, required=True)
+        if name == "candidate-capture":
+            cmd.add_argument("--ticker", required=True)
+            cmd.add_argument("--execute", action="store_true")
+            cmd.add_argument("--confirm-operator-authorization", action="store_true")
+        else:
+            cmd.add_argument("--krx-root", type=Path, required=True)
+            cmd.add_argument("--receipt", required=True, action="append", help="TICKER:PIN")
+            cmd.add_argument("--output", type=Path)
     for name in ("summary", "history", "quality", "sma-analysis"):
         cmd = views.add_parser(name)
         cmd.add_argument("--db", dest="market_db", type=Path, required=True)
@@ -112,7 +133,59 @@ def _supplemental(args: argparse.Namespace) -> int:
     return 0
 
 
+def _migration(args: argparse.Namespace) -> int:
+    from donghak_stock_vision.storage import provider_migration as migration
+    from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
+    from donghak_stock_vision.storage.krx_backfill import read_pin
+
+    if args.market_view == "candidate-capture":
+        require(
+            args.execute == args.confirm_operator_authorization,
+            "candidate_requires_explicit_network_and_operator_confirmation",
+        )
+        result = migration.capture(
+            args.root,
+            args.grant,
+            args.grant_pin_file,
+            args.ticker,
+            execute=args.execute,
+        )
+    elif args.market_view == "candidate-compare":
+        keys = [item.split(":", 1) for item in args.receipt]
+        require(all(len(entry) == 2 for entry in keys), "candidate_receipt_argument")
+        receipts = {key[0]: key[1] for key in keys}
+        require(len(receipts) == len(keys), "candidate_duplicate_receipt")
+        result = migration.candidate_report(
+            args.root,
+            args.grant,
+            args.grant_pin_file,
+            args.krx_root,
+            receipts,
+        )
+    else:
+        require(
+            bool(args.candidate_proof) == bool(args.candidate_proof_pin),
+            "candidate_comparison_document_and_pin_required",
+        )
+        candidate = (
+            pinned_document(
+                args.candidate_proof, read_pin(args.candidate_proof_pin), migration.STATUS_LIMIT
+            )
+            if args.candidate_proof
+            else None
+        )
+        result = migration.status(
+            args.root, args.krx_root, args.start, args.end, candidate=candidate
+        )
+    if getattr(args, "output", None):
+        result = result | {"publication_pin": migration.publish_status(result, args.output)}
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return int(str(result.get("state", "")).startswith("BLOCKED"))
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.market_view in ("migration-status", "candidate-capture", "candidate-compare"):
+        return _migration(args)
     if args.market_view not in ("summary", "history", "quality", "sma-analysis"):
         return _supplemental(args)
     require(

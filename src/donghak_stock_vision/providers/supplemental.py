@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
 from donghak_stock_vision.backtest.validation import require
+from donghak_stock_vision.data.provider_migration import CANDIDATE_CAPABILITIES
 from donghak_stock_vision.providers.base import ProviderError, RawPage
 
 SOURCE = "aikstockdata"
@@ -24,6 +25,7 @@ MAX_BODY = 512 * 1024
 MIN_REFRESH = timedelta(hours=12)
 
 PROVIDERS: dict[str, dict[str, Any]] = {
+    **CANDIDATE_CAPABILITIES,
     "krx": dict(
         state="official_daily_existing_collector",
         api_key=True,

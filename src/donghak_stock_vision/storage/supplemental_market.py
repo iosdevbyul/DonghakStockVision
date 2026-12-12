@@ -448,6 +448,20 @@ def collection_status(root: Path) -> dict[str, Any]:
     )
 
 
+def receipted_krx(krx_root: Path, ticker: str, start: date, end: date) -> list[sqlite3.Row]:
+    """Retain the existing official capture origin and receipt binding."""
+    with closing(OperationalMarketStore(krx_root)) as official:
+        return official.connection.execute(
+            "SELECT o.trading_date,o.market,o.payload,"
+            "json_extract(b.document,'$.request.source_capture.receipt_pin') receipt_pin "
+            "FROM market_observations o JOIN ingestion_batches b ON b.raw_id=o.primary_raw_id "
+            "WHERE o.ticker=? AND o.trading_date BETWEEN ? AND ? "
+            "AND json_extract(b.document,'$.request.source_capture.origin')="
+            "'real_provider_https_local_capture' ORDER BY o.trading_date",
+            (ticker_code(ticker), start.isoformat(), end.isoformat()),
+        ).fetchall()
+
+
 def compare(
     root: Path,
     krx_root: Path,
@@ -459,16 +473,7 @@ def compare(
     require(0 <= (end - start).days <= 90, "bounded_comparison_dates_required")
     supplemental = bars(root, ticker=ticker, start=start, end=end, limit=100)["items"]
     exchange = supplemental[0]["exchange"] if supplemental else None
-    with closing(OperationalMarketStore(krx_root)) as official:
-        published = official.connection.execute(
-            "SELECT o.trading_date,o.market,o.payload,"
-            "json_extract(b.document,'$.request.source_capture.receipt_pin') receipt_pin "
-            "FROM market_observations o JOIN ingestion_batches b ON b.raw_id=o.primary_raw_id "
-            "WHERE o.ticker=? AND o.trading_date BETWEEN ? AND ? "
-            "AND json_extract(b.document,'$.request.source_capture.origin')="
-            "'real_provider_https_local_capture' ORDER BY o.trading_date",
-            (ticker_code(ticker), start.isoformat(), end.isoformat()),
-        ).fetchall()
+    published = receipted_krx(krx_root, ticker, start, end)
     external = {row["trading_date"]: row for row in supplemental}
     evidence: list[dict[str, Any]] = []
     covered: set[str] = set()

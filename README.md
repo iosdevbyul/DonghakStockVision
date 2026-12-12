@@ -94,6 +94,8 @@ R12–R16 direction forecasts use input session T, entry at the following sessio
 
 R24 prepares bounded follow-up research, verified KRX recovery, authenticated operational metrics, and release checks. See the [R24 operations guide](docs/r24-production-readiness-continuous-learning.md).
 
+R25 adds a private KIS comparison pilot and an authenticated migration status route. A replacement source and production activation require verified provider rights, data parity, and observed availability. See the [R25 migration guide](docs/r25-provider-migration-production-activation.md).
+
 See [official research roadmap](roadmap.md) and [agent rules](AGENTS.md) for approved scope. These proposed follow-ups do not supersede those contracts.
 
 ## Usage and technical reference
