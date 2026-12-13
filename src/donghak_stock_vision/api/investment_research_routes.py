@@ -11,7 +11,11 @@ from fastapi.responses import PlainTextResponse
 from donghak_stock_vision.ai_model_routes import Principal
 from donghak_stock_vision.api.investment_metrics import exposition
 from donghak_stock_vision.data.investment_research import PUBLICATION_MAX_BYTES, PUBLICATION_VERSION
-from donghak_stock_vision.direction_shadow_routes import DirectionPublication, research_read_guard
+from donghak_stock_vision.direction_shadow_routes import (
+    DirectionPublication,
+    outcome_arrival_counts,
+    research_read_guard,
+)
 from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
 
 PATH = "/api/v1/research/investment/intelligence"
@@ -47,11 +51,12 @@ def read_operations_publication(path: Path, pin: str) -> dict[str, Any]:
 def _direction(reader: DirectionPublication) -> dict[str, Any]:
     try:
         r12 = reader.read_r12()
-        forecasts = [p for p in r12.predictions if p.r12Evidence is not None]
+        forecasts = [p.r12Evidence for p in r12.predictions if p.r12Evidence is not None]
         r12_summary = dict(
             state="AVAILABLE",
             total=len(forecasts),
-            counts=dict(Counter(p.r12Evidence.status for p in forecasts if p.r12Evidence)),
+            counts=dict(Counter(p.status for p in forecasts)),
+            outcomeArrivalCounts=outcome_arrival_counts(forecasts),
             models=[m.model_dump(mode="json") for m in r12.models],
             sourceStatus=r12.r12Source,
         )

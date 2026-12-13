@@ -191,7 +191,19 @@ def capture_public(
         candidate_activated=False,
     )
     if not execute or not selected:
-        return plan | dict(state="PREVIEW", network_requests=0, receipts=[])
+        new = [
+            day.isoformat()
+            for day in selected
+            if not any(root.glob(f"{_prefix(PUBLIC_CSV, day)}*"))
+        ]
+        return plan | dict(
+            state="PREVIEW",
+            arrival_state="NEW_PUBLIC_FILES" if new else "NO_NEW_FILES",
+            unreserved_published_dates=new,
+            already_reserved=len(selected) - len(new),
+            network_requests=0,
+            receipts=[],
+        )
     with lock(root, ".market-files.lock"):
         for day in selected:
             require(day < datetime.now(UTC).astimezone(SEOUL).date(), "market_file_not_completed")

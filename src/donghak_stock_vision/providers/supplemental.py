@@ -33,6 +33,12 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         latest_quote=False,
         historical_daily=True,
         historical_intraday=False,
+        research_roles=dict(
+            historical_research="pinned_dataset_only",
+            delayed_outcome="original_approved_contract_only",
+            prospective_prediction="verified_before_existing_cutoff",
+            machine_learning_training="pinned_dataset_only",
+        ),
         terms="https://openapi.krx.co.kr/contents/OPP/INFO/service/OPPINFO004.cmd",
     ),
     SOURCE: dict(
@@ -48,6 +54,13 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         daily_csv_trading_value=True,
         symbol_history_trading_value=False,
         model_input_eligible=False,
+        research_roles=dict(
+            private_cross_validation="permitted_with_existing_receipt",
+            historical_research="permission_unconfirmed",
+            delayed_outcome="permission_unconfirmed",
+            prospective_prediction="ineligible",
+            machine_learning_training="permission_unconfirmed",
+        ),
         market_status=False,
         terms=LICENSE,
         attribution=ATTRIBUTION,

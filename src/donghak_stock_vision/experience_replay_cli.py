@@ -70,6 +70,16 @@ def add_commands(sub: Any) -> None:
             p.add_argument("--seconds", type=int, default=240)
             p.add_argument("--until")
 
+    ohlcv = actions.add_parser("ohlcv-study")
+    stages = ohlcv.add_subparsers(dest="ohlcv_action", required=True)
+    for name in ("plan", "run", "gemma", "report"):
+        p = stages.add_parser(name)
+        p.add_argument("--root", type=Path, required=True)
+        p.add_argument("--plan-pin", type=Path, required=True)
+        if name == "plan":
+            p.add_argument("--r18-root", type=Path, required=True)
+            p.add_argument("--r18-pin", type=Path, required=True)
+
 
 def run(args: argparse.Namespace) -> int:
     from donghak_stock_vision.backtest.data import FrozenJSON
@@ -79,7 +89,16 @@ def run(args: argparse.Namespace) -> int:
     from donghak_stock_vision.storage.experience_replay_source import prepare, stage
     from donghak_stock_vision.storage.krx_backfill import read_pin
 
-    if args.action == "signals":
+    if args.action == "ohlcv-study":
+        from donghak_stock_vision.storage import ohlcv_study
+
+        if args.ohlcv_action == "plan":
+            output = ohlcv_study.register(args.root, args.plan_pin, args.r18_root, args.r18_pin)
+        elif args.ohlcv_action == "report":
+            output = ohlcv_study.report(args.root, args.plan_pin)
+        else:
+            output = ohlcv_study.run(args.root, args.plan_pin, gemma=args.ohlcv_action == "gemma")
+    elif args.action == "signals":
         from donghak_stock_vision.storage import signal_discovery_source as discovery
         from donghak_stock_vision.storage.adaptive_experience_plan import verify_receipt
         from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
