@@ -44,6 +44,10 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         historical_daily=True,
         historical_intraday=False,
         quote_delay="T+1",
+        access_paths=["symbol_history_json", "catalog_daily_csv"],
+        daily_csv_trading_value=True,
+        symbol_history_trading_value=False,
+        model_input_eligible=False,
         market_status=False,
         terms=LICENSE,
         attribution=ATTRIBUTION,
@@ -51,12 +55,19 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     "yahoo": dict(
         state="permission_unconfirmed",
         intervals=None,
+        access_adapters=["financedatareader", "yfinance"],
         terms="https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html",
     ),
     "naver": dict(
         state="permission_unconfirmed",
         intervals=None,
         terms="https://policy.naver.com/policy/disclaimer.html",
+    ),
+    "pykrx": dict(
+        state="upstream_permission_required",
+        krx_market_login_required=True,
+        upstream_sources=["krx_marketplace", "naver"],
+        terms="https://github.com/sharebook-kr/pykrx",
     ),
     "financedatareader": dict(
         state="upstream_permission_required",

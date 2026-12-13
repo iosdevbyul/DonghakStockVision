@@ -11,6 +11,7 @@ from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import fields, require, sha, utc
 from donghak_stock_vision.data.provider_migration import (
     FIELDS,
+    MARKET_FILE_COMPARISON,
     MIN_COMMON_SESSIONS,
     PEERS,
     ROLES,
@@ -386,6 +387,7 @@ def status(
     end: date,
     *,
     candidate: dict[str, Any] | None = None,
+    file_proof: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate retained R13 raw evidence for QA only; no provider fetch or model inference."""
     local_coverage = {row["ticker"]: row for row in coverage(supplemental)}
@@ -407,6 +409,15 @@ def status(
             and candidate.get("candidate_activated") is False
             and candidate.get("role") == "cross_validation",
             "candidate_comparison_publication_contract",
+        )
+    if file_proof is not None:
+        require(
+            file_proof.get("version") == MARKET_FILE_COMPARISON
+            and file_proof.get("role") == "cross_validation"
+            and file_proof.get("candidate_activated") is False
+            and file_proof.get("model_input_eligible") is False
+            and file_proof.get("training_eligible") is False,
+            "market_file_comparison_publication_contract",
         )
     return dict(
         version=PUBLICATION,
@@ -446,7 +457,7 @@ def status(
         operational_transition_authorized=False,
         existing_forecast_contract="KRX official receipts, seal before 08:30 KST",
         reserved_prospective_training_eligible=False,
-    )
+    ) | (dict(file_comparison=file_proof) if file_proof is not None else {})
 
 
 def publish_status(result: dict[str, Any], output: Path) -> str:
