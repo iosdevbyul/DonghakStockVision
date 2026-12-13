@@ -2,6 +2,7 @@
 
 import argparse
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,7 @@ def main(argv: list[str] | None = None) -> None:
     load_dotenv()
     args = parser().parse_args(argv)
     supplemental_routes = None
+    migration_reader: Callable[[], dict[str, Any]] | None = None
     if bool(args.provider_migration_publication) != bool(
         args.provider_migration_publication_sha256
     ):
@@ -143,7 +145,10 @@ def main(argv: list[str] | None = None) -> None:
                     args.provider_migration_publication,
                     args.provider_migration_publication_sha256,
                 )
-                read_migration_publication(*migration)
+                from functools import partial
+
+                migration_reader = partial(read_migration_publication, *migration)
+                migration_reader()
             supplemental_routes = supplemental_router(
                 args.supplemental_market_root,
                 supplemental_authorize,
@@ -543,6 +548,7 @@ def main(argv: list[str] | None = None) -> None:
             direction_authorize,
             investment_diagnostics if diagnostics_reports is not None else None,
             operations_publication,
+            migration_reader,
         )
         if supplemental_routes is None:
             supplemental_routes = investment_routes

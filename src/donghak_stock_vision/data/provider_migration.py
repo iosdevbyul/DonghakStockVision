@@ -6,6 +6,7 @@ from typing import Any
 PEERS = ("001060", "001620", "002020", "003555", "010100", "066570", "134790", "136490")
 FIELDS = ("open", "high", "low", "close", "volume", "trading_value")
 MIN_COMMON_SESSIONS = 60
+MARKET_FILE_COMPARISON = "market_file_comparison_v1"
 ROLES = ("primary_prediction", "historical_research", "outcome_evaluation", "cross_validation")
 
 
@@ -47,6 +48,7 @@ CANDIDATE_CAPABILITIES: dict[str, dict[str, Any]] = {
     ),
     "krx_marketplace": dict(
         state="contract_unconfirmed",
+        file_import="operator_pinned_unadjusted_daily_csv",
         contract_required=True,
         official_calendar=None,
         training_eligible=False,

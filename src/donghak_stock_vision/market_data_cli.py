@@ -47,7 +47,37 @@ def add_commands(sub: Any) -> None:
     migration.add_argument("--end", type=date.fromisoformat, required=True)
     migration.add_argument("--candidate-proof", type=Path)
     migration.add_argument("--candidate-proof-pin", type=Path)
+    migration.add_argument("--file-proof", type=Path)
+    migration.add_argument("--file-proof-pin", type=Path)
     migration.add_argument("--output", type=Path)
+    for name in ("public-daily-capture", "official-file-import", "market-file-compare"):
+        cmd = views.add_parser(name)
+        cmd.add_argument("--root", type=Path, required=True)
+        cmd.add_argument("--start", type=date.fromisoformat, required=True)
+        cmd.add_argument("--end", type=date.fromisoformat, required=True)
+        cmd.add_argument(
+            "--calendar",
+            action="append",
+            required=True,
+            nargs=3,
+            type=Path,
+            metavar=("KIND_RAW", "KIND_SOURCE", "INDEPENDENT_PIN"),
+        )
+        if name == "public-daily-capture":
+            cmd.add_argument("--catalog", type=Path, required=True)
+            cmd.add_argument("--catalog-sha256", required=True)
+            cmd.add_argument("--execute", action="store_true")
+            cmd.add_argument("--confirm-operator-authorization", action="store_true")
+        elif name == "official-file-import":
+            cmd.add_argument("--grant", type=Path, required=True)
+            cmd.add_argument("--grant-pin-file", type=Path, required=True)
+        else:
+            cmd.add_argument("--krx-root", type=Path, required=True)
+            cmd.add_argument(
+                "--adapter", choices=("aikstockdata_daily_csv", "krx_manual_csv"), required=True
+            )
+            cmd.add_argument("--receipt", action="append", required=True, help="YYYY-MM-DD:PIN")
+            cmd.add_argument("--output", type=Path)
     for name in ("candidate-capture", "candidate-compare"):
         cmd = views.add_parser(name)
         cmd.add_argument("--root", type=Path, required=True)
@@ -174,8 +204,22 @@ def _migration(args: argparse.Namespace) -> int:
             if args.candidate_proof
             else None
         )
+        require(
+            bool(args.file_proof) == bool(args.file_proof_pin),
+            "file_comparison_document_and_pin_required",
+        )
+        file_proof = (
+            pinned_document(args.file_proof, read_pin(args.file_proof_pin), migration.STATUS_LIMIT)
+            if args.file_proof
+            else None
+        )
         result = migration.status(
-            args.root, args.krx_root, args.start, args.end, candidate=candidate
+            args.root,
+            args.krx_root,
+            args.start,
+            args.end,
+            candidate=candidate,
+            file_proof=file_proof,
         )
     if getattr(args, "output", None):
         result = result | {"publication_pin": migration.publish_status(result, args.output)}
@@ -183,7 +227,39 @@ def _migration(args: argparse.Namespace) -> int:
     return int(str(result.get("state", "")).startswith("BLOCKED"))
 
 
+def _market_files(args: argparse.Namespace) -> int:
+    from donghak_stock_vision.storage import market_data_files as files
+    from donghak_stock_vision.storage.provider_migration import publish_status
+
+    calendar = files.sessions(
+        [tuple(reference) for reference in args.calendar], args.start, args.end
+    )
+    if args.market_view == "public-daily-capture":
+        require(
+            args.execute == args.confirm_operator_authorization, "public_file_network_confirmation"
+        )
+        result = files.capture_public(
+            args.root, args.catalog, args.catalog_sha256, calendar, execute=args.execute
+        )
+    elif args.market_view == "official-file-import":
+        result = files.import_official(args.root, args.grant, args.grant_pin_file, calendar)
+    else:
+        keys = [item.split(":", 1) for item in args.receipt]
+        require(all(len(entry) == 2 for entry in keys), "market_file_receipt_argument")
+        receipts = {date.fromisoformat(key[0]): key[1] for key in keys}
+        require(len(receipts) == len(keys), "market_file_duplicate_receipt")
+        result = files.compare_files(
+            args.root, args.krx_root, args.adapter, args.start, args.end, calendar, receipts
+        )
+        if args.output:
+            result = result | {"publication_pin": publish_status(result, args.output)}
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return int(result.get("state") == "PARTIAL" or result.get("error") is not None)
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.market_view in ("public-daily-capture", "official-file-import", "market-file-compare"):
+        return _market_files(args)
     if args.market_view in ("migration-status", "candidate-capture", "candidate-compare"):
         return _migration(args)
     if args.market_view not in ("summary", "history", "quality", "sma-analysis"):

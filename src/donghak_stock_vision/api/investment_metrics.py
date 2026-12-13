@@ -36,7 +36,10 @@ ERROR_TYPES = frozenset(
 
 
 def exposition(
-    market: dict[str, Any], direction: dict[str, Any], research: dict[str, Any] | None
+    market: dict[str, Any],
+    direction: dict[str, Any],
+    research: dict[str, Any] | None,
+    file_comparison: dict[str, Any] | None = None,
 ) -> str:
     samples: list[str] = []
     declared: set[str] = set()
@@ -115,4 +118,11 @@ def exposition(
         for name, n in lease.items():
             if name in ("lease_requested", "lease_granted", "lease_closed"):
                 gauge("research_compute_lease_count", n, f'{{event="{name}"}}')
+    if file_comparison is not None:
+        totals = file_comparison.get("totals", {})
+        if isinstance(totals, dict):
+            gauge("market_file_fully_comparable_rows", totals.get("fully_comparable_rows"))
+            gauge("market_file_mismatch_rows", totals.get("mismatch_rows"))
+        gauge("market_file_recovery_rows", file_comparison.get("recovery_rows"))
+        gauge("market_file_recovery_expected_rows", file_comparison.get("recovery_expected_rows"))
     return "\n".join(samples) + "\n"

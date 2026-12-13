@@ -82,6 +82,7 @@ def router(
     authorize: Callable[[str], Principal | None],
     diagnostics: Callable[[], Mapping[str, Any]] | None,
     operations: Callable[[], dict[str, Any]] | None = None,
+    migration: Callable[[], dict[str, Any]] | None = None,
 ) -> APIRouter:
     routes = APIRouter()
 
@@ -135,6 +136,15 @@ def router(
             | (dict(continuousResearch=current) if current is not None else {})
         )
 
+    def file_comparison() -> dict[str, Any] | None:
+        if migration is None:
+            return None
+        try:
+            comparison = migration().get("file_comparison")
+            return comparison if isinstance(comparison, dict) else None
+        except (ValueError, OSError):
+            return None
+
     @routes.get(
         "/api/v1/research/investment/metrics",
         dependencies=[Depends(research_read_guard(authorize))],
@@ -143,7 +153,12 @@ def router(
         market = dict(market_data())
         current = research_state()
         return PlainTextResponse(
-            exposition(market, _direction(direction), current["research"] if current else None),
+            exposition(
+                market,
+                _direction(direction),
+                current["research"] if current else None,
+                file_comparison(),
+            ),
             media_type="text/plain; version=0.0.4",
         )
 
