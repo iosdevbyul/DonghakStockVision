@@ -27,6 +27,7 @@ def test_legacy_provider_notice_is_separate_from_local_account_expiry() -> None:
 def test_monitoring_uses_known_low_cardinality_statuses() -> None:
     market = {
         "missingTradingDates": ["2026-12-07"],
+        "lastPersistedTradingDate": "2026-12-11",
         "recentCaptures": [
             {"attempts": [{"exception_type": "read_timeout", "validation": "not_run"}]},
             {"attempts": [{"exception_type": "arbitrary untrusted label", "validation": "failed"}]},
@@ -35,13 +36,27 @@ def test_monitoring_uses_known_low_cardinality_statuses() -> None:
     output = exposition(
         market,
         {
-            "r12": {"state": "AVAILABLE", "total": 8, "counts": {"PENDING": 4}},
+            "r12": {
+                "state": "AVAILABLE",
+                "total": 8,
+                "counts": {"PENDING": 4},
+                "outcomeArrivalCounts": {
+                    "arrivedAfterMaturity": 1,
+                    "awaitingVerifiedResult": 3,
+                },
+            },
             "r17": {"state": "UNAVAILABLE"},
         },
         {"state": "EVIDENCE_SATURATED", "fit_count": 1, "backtest_count": 1, "results": {}},
+        {"newest_trading_date": "2026-12-04", "actual_days": 30},
     )
     assert 'dsv_forecast_status_count{track="r12",status="pending"} 4\n' in output
     assert 'dsv_collection_recent_transport_error_count{error_type="read_timeout"} 1\n' in output
     assert 'dsv_collection_recent_transport_error_count{error_type="other"} 1\n' in output
     assert "arbitrary" not in output and 'track="r17"' not in output
     assert 'dsv_research_run_state{state="EVIDENCE_SATURATED"} 1\n' in output
+
+    assert "dsv_r12_outcomes_arrived_after_maturity 1\n" in output
+    assert "dsv_r12_outcomes_awaiting_verified_price 3\n" in output
+    assert "dsv_market_file_observed_sessions 30\n" in output
+    assert "dsv_market_file_trade_date_gap_days 7\n" in output

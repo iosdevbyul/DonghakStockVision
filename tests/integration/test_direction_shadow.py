@@ -737,6 +737,7 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
     pending = owner.report(d, journal, head, at=now)["predictions"]
     assert {row["r12Evidence"]["status"] for row in pending} == {"PENDING"}
     assert all(row["r5Evidence"]["baseClose"] is None for row in pending)
+    assert all("outcomeArrival" not in row["r12Evidence"] for row in pending)
     assert performance(pending)["metrics"]["model"]["accuracy"] is None
 
     before_receipt = h1_ready - timedelta(hours=3)
@@ -774,6 +775,18 @@ def test_r12_sealed_h1_h5_maturity_and_read_views(
             later["horizon"] == 1
         )
         assert later["r5Evidence"]["baseClose"] > 0
+        assert projected.r12Evidence is not None
+        arrival = projected.r12Evidence.outcomeArrival
+        assert arrival is not None
+        assert arrival.arrivedAfterMaturity
+        assert datetime.fromisoformat(arrival.matureAt) < datetime.fromisoformat(
+            arrival.firstCompleteObservedAt
+        )
+        assert datetime.fromisoformat(arrival.resultPriceObservedAt) <= datetime.fromisoformat(
+            arrival.firstCompleteObservedAt
+        )
+        assert arrival.realizedReturn == later["r5Evidence"]["actualReturn"]
+        assert arrival.priceProviders
         experience = outcome_experience(later)
         assert experience is not None
         assert experience["correct"] == later["r5Evidence"]["correct"]

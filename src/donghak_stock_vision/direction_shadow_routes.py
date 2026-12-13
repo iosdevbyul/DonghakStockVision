@@ -78,6 +78,15 @@ class ForecastBaselines(Strict):
     mean_reversion: Probability
 
 
+class OutcomeArrival(Strict):
+    matureAt: str
+    firstCompleteObservedAt: str
+    resultPriceObservedAt: str
+    priceProviders: Annotated[list[str], Field(min_length=1, max_length=6)]
+    arrivedAfterMaturity: bool
+    realizedReturn: float | None
+
+
 class R12Evidence(Strict):
     regimes: Annotated[
         list[
@@ -119,6 +128,16 @@ class R12Evidence(Strict):
     baselineVersion: Literal["r12_baselines_v1"]
     squaredProbabilityError: Probability | None
     baselineScores: ForecastBaselines
+    outcomeArrival: OutcomeArrival | None = None
+
+
+def outcome_arrival_counts(evidence: list[R12Evidence]) -> dict[str, int]:
+    complete = [e.outcomeArrival for e in evidence if e.outcomeArrival is not None]
+    return dict(
+        withVerifiedArrival=len(complete),
+        arrivedAfterMaturity=sum(a.arrivedAfterMaturity for a in complete),
+        awaitingVerifiedResult=sum(e.status == "DATA_UNAVAILABLE" for e in evidence),
+    )
 
 
 class Prediction(Strict):
@@ -269,6 +288,21 @@ class Prediction(Strict):
             r.evaluatedAt is not None and not timestamp(self.createdAt) < timestamp(r.evaluatedAt)
         ):
             raise ValueError("direction_r12_evaluation_binding")
+
+        if arrival := r.outcomeArrival:
+            if (
+                r.evaluatedAt is None
+                or not timestamp(self.createdAt)
+                < timestamp(arrival.matureAt)
+                <= timestamp(r.evaluatedAt)
+                or not timestamp(arrival.resultPriceObservedAt)
+                <= timestamp(arrival.firstCompleteObservedAt)
+                <= timestamp(r.evaluatedAt)
+                or arrival.arrivedAfterMaturity
+                != (timestamp(arrival.firstCompleteObservedAt) > timestamp(arrival.matureAt))
+                or arrival.realizedReturn != actual.actualReturn
+            ):
+                raise ValueError("direction_r12_outcome_arrival_binding")
 
 
 class R12Prediction(Prediction):
@@ -824,6 +858,9 @@ def router(reader: DirectionPublication, authorize: Callable[[str], Principal | 
                         "INELIGIBLE",
                     )
                 },
+            ),
+            outcomeArrivalCounts=outcome_arrival_counts(
+                [p.r12Evidence for p in publication.predictions if p.r12Evidence is not None]
             ),
             sourceStatus=publication.r12Source,
             pitQualified=False,

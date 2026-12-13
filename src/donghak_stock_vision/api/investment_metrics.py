@@ -1,6 +1,6 @@
 """Project verified same-host research snapshots into bounded Prometheus gauges."""
 
-from datetime import datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 
 PREFIX = "dsv_"
@@ -52,6 +52,19 @@ def exposition(
                 declared.add(metric)
             samples.append(f"{metric}{label} {int(value) if isinstance(value, bool) else value}")
 
+    def trading_day(name: str, value: Any) -> date | None:
+        if not isinstance(value, str):
+            return None
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            return None
+        gauge(name, datetime.combine(day, time(), UTC).timestamp())
+        return day
+
+    official_day = trading_day(
+        "market_latest_trade_date_timestamp_seconds", market.get("lastPersistedTradingDate")
+    )
     success = market.get("lastSuccessfulCollectionAt")
     if isinstance(success, str):
         gauge(
@@ -106,6 +119,9 @@ def exposition(
             ("unavailable", counts.get("DATA_UNAVAILABLE", counts.get("unavailable", 0))),
         ):
             gauge("forecast_status_count", count, f'{{track="{item}",status="{label}"}}')
+    arrival = direction["r12"].get("outcomeArrivalCounts", {})
+    gauge("r12_outcomes_arrived_after_maturity", arrival.get("arrivedAfterMaturity"))
+    gauge("r12_outcomes_awaiting_verified_price", arrival.get("awaitingVerifiedResult"))
     if research is not None:
         state = research.get("state")
         if state in STATES:
@@ -119,6 +135,13 @@ def exposition(
             if name in ("lease_requested", "lease_granted", "lease_closed"):
                 gauge("research_compute_lease_count", n, f'{{event="{name}"}}')
     if file_comparison is not None:
+        file_day = trading_day(
+            "market_file_latest_trade_date_timestamp_seconds",
+            file_comparison.get("newest_trading_date"),
+        )
+        gauge("market_file_observed_sessions", file_comparison.get("actual_days"))
+        if file_day is not None and official_day is not None:
+            gauge("market_file_trade_date_gap_days", (official_day - file_day).days)
         totals = file_comparison.get("totals", {})
         if isinstance(totals, dict):
             gauge("market_file_fully_comparable_rows", totals.get("fully_comparable_rows"))

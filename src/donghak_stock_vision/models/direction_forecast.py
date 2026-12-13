@@ -45,7 +45,7 @@ def public_evidence(
             forecast["feature_hash"],
         )
     )
-    return dict(
+    result = dict(
         regimes=list(observed_regimes),
         forecastHash=digest(seal),
         featureDigest=forecast["feature_hash"],
@@ -81,6 +81,22 @@ def public_evidence(
             mean_reversion=1 - momentum,
         ),
     )
+
+    if future:
+        entry_bar, *_, final_bar = future["bars"]
+        mature_at = timestamp(forecast["outcome_not_before"])
+        first_complete = max(timestamp(bar["collected_at"]) for bar in future["bars"])
+        result["outcomeArrival"] = dict(
+            matureAt=mature_at.isoformat(),
+            firstCompleteObservedAt=first_complete.isoformat(),
+            resultPriceObservedAt=timestamp(final_bar["collected_at"]).isoformat(),
+            priceProviders=sorted({bar["provider"] for bar in future["bars"]}),
+            arrivedAfterMaturity=first_complete > mature_at,
+            realizedReturn=(final_bar["close"] - entry_bar["close"]) / entry_bar["close"]
+            if status == "EVALUATED"
+            else None,
+        )
+    return result
 
 
 def outcome_experience(row: dict[str, Any]) -> dict[str, Any] | None:

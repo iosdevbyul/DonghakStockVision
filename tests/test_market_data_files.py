@@ -75,6 +75,8 @@ def test_public_catalog_is_read_only_in_preview_and_routes_one_attempt(
     )
     preview = files.capture_public(root, meta, catalog_hash, calendar)
     assert preview["unpublished"] == [MISSING.isoformat()]
+    assert preview["arrival_state"] == "NEW_PUBLIC_FILES"
+    assert preview["unreserved_published_dates"] == [DAY.isoformat()]
     assert not urls and not list(root.iterdir())
     captured = files.capture_public(root, meta, catalog_hash, calendar, execute=True)
     assert captured["network_requests"] == 1
@@ -83,6 +85,11 @@ def test_public_catalog_is_read_only_in_preview_and_routes_one_attempt(
         files.capture_public(root, meta, catalog_hash, calendar, execute=True)["network_requests"]
         == 0
     )
+
+    current = files.capture_public(root, meta, catalog_hash, calendar)
+    assert current["arrival_state"] == "NO_NEW_FILES"
+    assert current["already_reserved"] == 1
+    assert current["unreserved_published_dates"] == []
 
     original = {"adjustment": "unadjusted"} | parse_day(PUBLIC_BODY, DAY, PUBLIC_CSV)["001620"]
     original["trading_value"] = 54322
