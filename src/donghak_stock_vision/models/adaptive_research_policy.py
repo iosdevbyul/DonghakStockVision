@@ -1,9 +1,11 @@
 """Finite R11 candidate selection with closed, traceable research citations."""
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from donghak_stock_vision.backtest.validation import require
+from donghak_stock_vision.data.learning import digest
 
 CATALOG = tuple(
     dict(id=f"{mask}-c{value}", mask=mask, value=value, specialist=False)
@@ -29,6 +31,129 @@ HYPOTHESES = {
 }
 
 
+@dataclass(frozen=True)
+class ExperimentContext:
+    family: str
+    parameters: dict[str, Any]
+    horizon: int
+    feature_version: str
+    feature_mask: str
+    dataset_pins: tuple[str, ...]
+    tickers: tuple[str, ...]
+    training_window: tuple[str, str]
+    training_sample_pin: str
+    experience_policy: str
+    experience_mass: float
+    experience_ids: tuple[str, ...]
+    evaluation_pin: str
+    seed: int
+
+    @property
+    def intervention(self) -> str:
+        return digest(
+            [
+                self.family,
+                self.parameters,
+                self.horizon,
+                self.experience_policy,
+                self.experience_mass,
+            ]
+        )
+
+    @property
+    def fingerprint(self) -> str:
+        return digest(
+            [
+                self.family,
+                self.parameters,
+                self.horizon,
+                self.feature_version,
+                self.feature_mask,
+                sorted(self.dataset_pins),
+                sorted(self.tickers),
+                self.training_window,
+                self.training_sample_pin,
+                self.experience_policy,
+                self.experience_mass,
+                self.experience_ids,
+                self.evaluation_pin,
+                self.seed,
+            ]
+        )
+
+
+@dataclass(frozen=True)
+class CompletedExperiment:
+    candidate: str
+    context: ExperimentContext
+    evidence_id: str
+    outcome: str
+
+
+def prefilter(
+    catalog: tuple[dict[str, Any], ...],
+    contexts: dict[str, ExperimentContext],
+    memory: tuple[CompletedExperiment, ...],
+) -> tuple[tuple[dict[str, Any], ...], list[dict[str, Any]]]:
+    """Use actual fit and evaluation identity while preserving genuinely changed contexts."""
+    require(
+        len(catalog) == len(contexts) == len({a["id"] for a in catalog})
+        and all(a["id"] in contexts for a in catalog),
+        "research_context_catalog_alignment",
+    )
+    indexed: dict[str, list[CompletedExperiment]] = {}
+    for row in memory:
+        indexed.setdefault(row.context.fingerprint, []).append(row)
+    eligible = []
+    decisions = []
+    for candidate in catalog:
+        name = candidate["id"]
+        ctx = contexts[name]
+        matches = indexed.get(ctx.fingerprint, [])
+        prior = next((r for r in matches if r.candidate == name), matches[0] if matches else None)
+        reason: dict[str, Any]
+        related = [
+            r for r in memory if r.candidate == name or r.context.intervention == ctx.intervention
+        ]
+        if prior:
+            status = "identical" if prior.candidate == name else "equivalent"
+            reason = dict(evidence_id=prior.evidence_id, prior_outcome=prior.outcome)
+        else:
+            status = "changed_context" if related else "new_hypothesis"
+            reason = {}
+            if related:
+                other = related[-1]
+                changed = [
+                    key
+                    for key in (
+                        "family",
+                        "parameters",
+                        "horizon",
+                        "feature_version",
+                        "feature_mask",
+                        "training_window",
+                        "training_sample_pin",
+                        "experience_policy",
+                        "experience_mass",
+                        "experience_ids",
+                        "evaluation_pin",
+                        "seed",
+                    )
+                    if getattr(other.context, key) != getattr(ctx, key)
+                ]
+                for key in ("dataset_pins", "tickers"):
+                    if set(getattr(other.context, key)) != set(getattr(ctx, key)):
+                        changed.append(key)
+                reason = dict(
+                    evidence_id=other.evidence_id,
+                    prior_outcome=other.outcome,
+                    changed=changed,
+                )
+            eligible.append(candidate)
+        decisions.append(dict(candidate=name, context=ctx.fingerprint, status=status, **reason))
+    return tuple(eligible), decisions
+
+
 def options(
     history: list[dict[str, Any]], catalog: tuple[dict[str, Any], ...] = CATALOG
 ) -> list[dict[str, Any]]:
@@ -52,6 +177,7 @@ def prompt(
     horizon: int,
     *,
     catalog: tuple[dict[str, Any], ...] = CATALOG,
+    context_feedback: list[dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     candidates = options(history, catalog)
     require(bool(candidates), "r11_catalog_exhausted")
@@ -78,6 +204,7 @@ def prompt(
             reason_codes=REASONS,
             hypotheses=HYPOTHESES,
             evidence_keys=list(refs),
+            **({"experiment_memory": context_feedback} if context_feedback is not None else {}),
             scope="Historical development. Ranking, stability and error cost matter.",
         ),
         separators=(",", ":"),
