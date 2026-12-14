@@ -78,6 +78,22 @@ def add_commands(sub: Any) -> None:
             )
             cmd.add_argument("--receipt", action="append", required=True, help="YYYY-MM-DD:PIN")
             cmd.add_argument("--output", type=Path)
+    public = views.add_parser(
+        "continuous-public", help="capture published daily prices for both markets"
+    )
+    public.add_argument("--root", type=Path, required=True)
+    public.add_argument("--start", type=date.fromisoformat, required=True)
+    public.add_argument("--calendar-root", type=Path, required=True)
+    public.add_argument("--calendar-pins", type=Path, required=True)
+    public.add_argument("--confirm-operator-authorization", action="store_true")
+    public.add_argument("--official-db", type=Path)
+    prices = views.add_parser("price-inventory", help="query receipted price stores read only")
+    prices.add_argument("--profile", type=Path, required=True)
+    prices.add_argument("--start", type=date.fromisoformat, required=True)
+    prices.add_argument("--end", type=date.fromisoformat, required=True)
+    prices.add_argument("--ticker")
+    prices.add_argument("--market", choices=("KOSPI", "KOSDAQ"))
+    prices.add_argument("--limit", type=int, default=100)
     for name in ("candidate-capture", "candidate-compare"):
         cmd = views.add_parser(name)
         cmd.add_argument("--root", type=Path, required=True)
@@ -258,6 +274,31 @@ def _market_files(args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.market_view == "continuous-public":
+        from donghak_stock_vision.storage.continuous_prices import official_fallback
+        from donghak_stock_vision.storage.continuous_prices import run as capture_public_prices
+
+        require(args.confirm_operator_authorization, "public_file_network_confirmation")
+        result = capture_public_prices(
+            args.root, args.start, args.calendar_root, args.calendar_pins
+        )
+        if args.official_db and (result.get("missing") or result["state"] == "CATALOG_FAILED"):
+            result["fallback"] = official_fallback(args.official_db)
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+        return int(result["state"] in ("PARTIAL", "CATALOG_FAILED"))
+    if args.market_view == "price-inventory":
+        from donghak_stock_vision.storage.price_inventory import query
+
+        rows = query(
+            args.profile,
+            args.start,
+            args.end,
+            ticker=args.ticker,
+            market=args.market,
+            limit=args.limit,
+        )
+        print(json.dumps(rows, ensure_ascii=False, allow_nan=False))
+        return 0
     if args.market_view in ("public-daily-capture", "official-file-import", "market-file-compare"):
         return _market_files(args)
     if args.market_view in ("migration-status", "candidate-capture", "candidate-compare"):

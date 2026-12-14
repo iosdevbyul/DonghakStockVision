@@ -3,6 +3,7 @@
 import csv
 import io
 import re
+from collections.abc import Iterator
 from datetime import date
 from typing import Any
 
@@ -64,7 +65,7 @@ def _integer(value: str, *, published: bool) -> int | None:
     return int(value)
 
 
-def parse_day(body: bytes, day: date, adapter: str) -> dict[str, dict[str, int | None]]:
+def _csv_rows(body: bytes, day: date, adapter: str) -> Iterator[tuple[str, str, dict[str, str]]]:
     require(0 < len(body) <= FILE_LIMIT, "market_csv_size")
     require(adapter in (PUBLIC_CSV, OFFICIAL_CSV), "unknown_market_file_adapter")
     published = adapter == PUBLIC_CSV
@@ -89,7 +90,6 @@ def parse_day(body: bytes, day: date, adapter: str) -> dict[str, dict[str, int |
     # Source Owner's independently pinned grant then binds the file to that session.
     assert header is not None
     bound_date = date_field in header
-    result = {}
     for index, row in enumerate(csv_rows, 1):
         require(index <= 6000 and None not in row, "market_csv_row_bound")
         require(all(value is not None for value in row.values()), "market_csv_truncated_row")
@@ -99,26 +99,56 @@ def parse_day(body: bytes, day: date, adapter: str) -> dict[str, dict[str, int |
                 in (day.isoformat(), day.strftime("%Y%m%d"), day.strftime("%Y/%m/%d")),
                 "market_file_date_mismatch",
             )
-        ticker = row["종목코드"]
-        if row[market_field] != "KOSPI" or ticker not in PEERS:
+        yield row[market_field], row["종목코드"], row
+
+
+def _prices(row: dict[str, str], adapter: str) -> dict[str, int | None]:
+    published = adapter == PUBLIC_CSV
+    fields = PUBLIC_FIELDS if published else OFFICIAL_FIELDS
+    values = {name: _integer(row[key], published=published) for name, key in fields.items()}
+    require(values["close"] is not None, "market_file_missing_close")
+    low, high = values["low"], values["high"]
+    price = (values["open"], values["close"], low, high)
+    if any(value == 0 for value in price):
+        require(
+            values["volume"] == 0 and all(values[k] == 0 for k in ("open", "high", "low")),
+            "market_file_zero_price_with_trading",
+        )
+    elif low is not None and high is not None:
+        require(
+            low <= high and all(v is None or low <= v <= high for v in price),
+            "market_file_invalid_ohlc",
+        )
+    return values
+
+
+def parse_day(body: bytes, day: date, adapter: str) -> dict[str, dict[str, int | None]]:
+    result = {}
+    for market, ticker, row in _csv_rows(body, day, adapter):
+        if market != "KOSPI" or ticker not in PEERS:
             continue
         require(ticker not in result, "market_file_duplicate_symbol")
-        values = {name: _integer(row[key], published=published) for name, key in fields.items()}
-        require(values["close"] is not None, "market_file_missing_close")
-        low, high = values["low"], values["high"]
-        price = (values["open"], values["close"], low, high)
-        if any(value == 0 for value in price):
-            require(
-                values["volume"] == 0 and all(values[k] == 0 for k in ("open", "high", "low")),
-                "market_file_zero_price_with_trading",
-            )
-        elif low is not None and high is not None:
-            require(
-                low <= high and all(v is None or low <= v <= high for v in price),
-                "market_file_invalid_ohlc",
-            )
-        result[ticker] = values
+        result[ticker] = _prices(row, adapter)
     require(bool(result), "market_file_peer_rows_missing")
+    return result
+
+
+def parse_public_markets(body: bytes, day: date) -> dict[tuple[str, str], dict[str, int | None]]:
+    result = {}
+    for market, ticker, row in _csv_rows(body, day, PUBLIC_CSV):
+        require(market in ("KOSPI", "KOSDAQ", "KONEX"), "unrecognized_public_market")
+        if market == "KONEX":
+            continue
+        require(re.fullmatch(r"[A-Z0-9]{6}", ticker) is not None, "invalid_public_market_symbol")
+        key = market, ticker
+        require(key not in result, "market_file_duplicate_symbol")
+        values = _prices(row, PUBLIC_CSV)
+        require(
+            all(value is None or value < 2**63 for value in values.values()),
+            "public_price_value_out_of_range",
+        )
+        result[key] = values
+    require({market for market, _ in result} == {"KOSPI", "KOSDAQ"}, "public_market_missing")
     return result
 
 
