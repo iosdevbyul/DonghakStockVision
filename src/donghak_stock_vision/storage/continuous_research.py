@@ -290,6 +290,138 @@ def measured(rows: list[dict[str, Any]], retained: Journal, cutoff: str) -> dict
     )
 
 
+def experiment_context(
+    model: dict[str, Any],
+    origin: dict[str, Any],
+    action: dict[str, Any],
+    ids: list[str],
+    day: str,
+    epochs: list[str],
+) -> adviser.ExperimentContext:
+    following = next((date for date in epochs if date > day), None)
+    evaluation = [
+        date
+        for date in origin["days"]["evaluation"]
+        if day <= date <= origin["evaluation_end"] and (following is None or date < following)
+    ]
+    candidate = model["candidate"]
+    return adviser.ExperimentContext(
+        family=candidate["family"],
+        parameters=dict(value=candidate["value"], **candidate["parameters"]),
+        horizon=model["horizon"],
+        feature_version=model["feature_version"],
+        feature_mask=model["mask"],
+        dataset_pins=tuple(digest(binding) for binding in model["dataset_pins"]),
+        tickers=tuple(model["training_tickers"]),
+        training_window=tuple(model["training_window"]),
+        training_sample_pin=model["training_sample_sha"],
+        experience_policy=action["policy"],
+        experience_mass=action["mass"],
+        experience_ids=tuple(ids),
+        evaluation_pin=digest(
+            [
+                evaluation,
+                sorted(origin["tickers"]["evaluation"]),
+                model["neutral_bps"],
+                model["threshold"],
+            ]
+        ),
+        seed=model["seed"],
+    )
+
+
+def contextual_choices(
+    log: Journal,
+    prior: dict[str, Any],
+    origin: dict[str, Any],
+    retained: Journal,
+    day: str,
+    ids: list[str],
+) -> tuple[tuple[dict[str, Any], ...], list[dict[str, Any]]]:
+    model = prior["models"]["1"]
+    context = {
+        str(a["id"]): experiment_context(model, origin, a, ids, day, list(ROUNDS))
+        for a in strategy.CATALOG
+    }
+    history = []
+    for first, recorded in log.get("cycle_plan").items():
+        completed = log.get("cycle").get(first)
+        matured = [
+            row
+            for k, row in log.get("experience").items()
+            if log.get("forecast")[k]["epoch"] == first
+        ]
+        if (
+            completed
+            and completed["pending"] == 0
+            and first < day
+            and matured
+            and all(r["available_day"] < day and r["released_day"] < day for r in matured)
+        ):
+            action = recorded["actions"]["distribution"]
+            history.append(
+                adviser.CompletedExperiment(
+                    action["id"],
+                    experiment_context(
+                        model, origin, action, recorded["experiences"], first, list(ROUNDS)
+                    ),
+                    completed["seal"],
+                    "passed" if completed["result"]["gate"]["distribution"] else "failed",
+                )
+            )
+    # The comparison role must have an evaluated result. Exploratory recipes alone do not
+    # establish that a candidate was measured against the requested evaluation population.
+    for key, result in retained.get("epoch").items():
+        first = result["day"]
+        if first >= day or not key.startswith("h1-"):
+            continue
+        cases = [
+            row
+            for k, row in retained.get("experience").items()
+            if row["horizon"] == 1 and retained.get("forecast")[k]["epoch"] == first
+        ]
+        if not cases or any(r["available_day"] >= day or r["released_day"] >= day for r in cases):
+            continue
+        for role in result["models"]:
+            trial = f"{key}-{role}"
+            recipe = retained.get("recipe").get(trial)
+            measured = binary(cases, role)
+            if (
+                not recipe
+                or not measured
+                or trial not in retained.get("fit")
+                or recipe["base_sample"] != model["training_sample_sha"]
+                or recipe["seed"] != model["seed"]
+            ):
+                continue
+            match = next(
+                (
+                    a
+                    for a in strategy.CATALOG
+                    if a["policy"] == recipe["policy"] and a["mass"] == recipe["mass"]
+                ),
+                None,
+            )
+            if match is None:
+                continue
+            history.append(
+                adviser.CompletedExperiment(
+                    str(match["id"]),
+                    experiment_context(
+                        model,
+                        origin,
+                        match,
+                        recipe["experience_ids"],
+                        first,
+                        prior["design"]["epochs"]["1"],
+                    ),
+                    digest([result["seal"], role, [r["evaluation_id"] for r in measured]]),
+                    "evaluated",
+                )
+            )
+    return adviser.prefilter(strategy.CATALOG, context, tuple(history))
+
+
 def selection(
     log: Journal,
     plan: dict[str, Any],
@@ -297,12 +429,13 @@ def selection(
     retained: Journal,
     day: str,
     deadline: float,
+    options: tuple[dict[str, Any], ...],
+    memory_feedback: list[dict[str, Any]],
 ) -> dict[str, Any]:
     if day in log.get("proposal"):
         return log.get("proposal")[day]
     cycle = ROUNDS.index(day)
-    seen = {s["action"]["id"] for s in log.get("proposal").values()}
-    options = tuple(a for a in strategy.CATALOG if a["id"] not in seen)
+    require(bool(options), "r19_context_candidates_exhausted")
     source = retained if not cycle else log
     prior_rows = [
         r
@@ -345,7 +478,18 @@ def selection(
                 shifts=observed["extra"]["feature_shift"],
             )
         ]
-        prompt, schema = adviser.prompt([], refs, 1, catalog=options)
+        refs += [
+            dict(
+                experience_id=item["evidence_id"],
+                candidate=item["candidate"],
+                prior_outcome=item["prior_outcome"],
+            )
+            for item in memory_feedback
+            if item["status"] == "changed_context"
+        ]
+        prompt, schema = adviser.prompt(
+            [], refs, 1, catalog=options, context_feedback=memory_feedback
+        )
         log.append("gemma_started", day, dict(at=clock(), prompt_sha=digest(prompt)))
         provider = TrisLocalAIProvider(config, coordinator())
         start = time.monotonic()
@@ -381,6 +525,7 @@ def selection(
         route=route,
         rule_reason=reason,
         no_feedback_choice=hypothetical["id"],
+        experiment_memory=memory_feedback,
         previous_feedback_changed_choice=bool(cycle and hypothetical != choice),
         at=clock(),
     )
@@ -435,11 +580,12 @@ def fit_epoch(
     day: str,
     proposal: dict[str, Any],
     deadline: float,
+    recent: tuple[list[dict[str, Any]], list[Sample], list[str]],
 ) -> bool:
     if day in log.get("models"):
         return True
     universe = set(origin["adapted_tickers"])
-    seen, rows, ids = r18.experience(log, old, universe, 1, day, ROUNDS[0])
+    seen, rows, ids = recent
     require(
         len({r["entry"] for r in seen}) >= 20
         and min(Counter(r["label"] for r in seen).values()) >= 10,
@@ -647,8 +793,14 @@ def cycles(
             return "SUPERVISION_WINDOW_ENDED"
         if day in log.get("cycle_failure"):
             return "RETAINED_CYCLE_FAILURE"
-        proposal = selection(log, plan, origin, retained, day, deadline)
-        if not fit_epoch(log, root, prior, origin, old, retained, bank, day, proposal, deadline):
+        recent = r18.experience(log, old, set(origin["adapted_tickers"]), 1, day, ROUNDS[0])
+        options, feedback = contextual_choices(log, prior, origin, retained, day, recent[2])
+        if not options and day not in log.get("proposal"):
+            return "INSUFFICIENT_NEW_EVIDENCE"
+        proposal = selection(log, plan, origin, retained, day, deadline, options, feedback)
+        if not fit_epoch(
+            log, root, prior, origin, old, retained, bank, day, proposal, deadline, recent
+        ):
             return (
                 "RETAINED_CYCLE_FAILURE"
                 if day in log.get("cycle_failure")
