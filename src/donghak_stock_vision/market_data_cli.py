@@ -71,6 +71,8 @@ def add_commands(sub: Any) -> None:
         elif name == "official-file-import":
             cmd.add_argument("--grant", type=Path, required=True)
             cmd.add_argument("--grant-pin-file", type=Path, required=True)
+            cmd.add_argument("--inbox", type=Path, help="private full-market CSV folder")
+            cmd.add_argument("--prior-db", type=Path, help="read-only KRX whole-market archive")
         else:
             cmd.add_argument("--krx-root", type=Path, required=True)
             cmd.add_argument(
@@ -78,6 +80,10 @@ def add_commands(sub: Any) -> None:
             )
             cmd.add_argument("--receipt", action="append", required=True, help="YYYY-MM-DD:PIN")
             cmd.add_argument("--output", type=Path)
+    scan = views.add_parser("official-inbox", help="preview private KRX CSV hashes offline")
+    scan.add_argument("--root", type=Path, required=True)
+    scan.add_argument("--inbox", type=Path, required=True)
+    scan.add_argument("--prior-db", type=Path)
     public = views.add_parser(
         "continuous-public", help="capture published daily prices for both markets"
     )
@@ -258,7 +264,20 @@ def _market_files(args: argparse.Namespace) -> int:
             args.root, args.catalog, args.catalog_sha256, calendar, execute=args.execute
         )
     elif args.market_view == "official-file-import":
-        result = files.import_official(args.root, args.grant, args.grant_pin_file, calendar)
+        if args.inbox is not None:
+            from donghak_stock_vision.storage.official_intake import import_folder
+
+            result = import_folder(
+                args.root,
+                args.inbox,
+                args.grant,
+                args.grant_pin_file,
+                calendar,
+                prior=args.prior_db,
+            )
+        else:
+            require(args.prior_db is None, "prior_db_requires_inbox")
+            result = files.import_official(args.root, args.grant, args.grant_pin_file, calendar)
     else:
         keys = [item.split(":", 1) for item in args.receipt]
         require(all(len(entry) == 2 for entry in keys), "market_file_receipt_argument")
@@ -274,6 +293,11 @@ def _market_files(args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.market_view == "official-inbox":
+        from donghak_stock_vision.storage.official_intake import preview
+
+        print(json.dumps(preview(args.root, args.inbox, args.prior_db), ensure_ascii=False))
+        return 0
     if args.market_view == "continuous-public":
         from donghak_stock_vision.storage.continuous_prices import official_fallback
         from donghak_stock_vision.storage.continuous_prices import run as capture_public_prices
