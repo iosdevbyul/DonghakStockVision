@@ -65,7 +65,9 @@ def _integer(value: str, *, published: bool) -> int | None:
     return int(value)
 
 
-def _csv_rows(body: bytes, day: date, adapter: str) -> Iterator[tuple[str, str, dict[str, str]]]:
+def _csv_rows(
+    body: bytes, day: date, adapter: str, *, bound_market: str | None = None
+) -> Iterator[tuple[str, str, dict[str, str]]]:
     require(0 < len(body) <= FILE_LIMIT, "market_csv_size")
     require(adapter in (PUBLIC_CSV, OFFICIAL_CSV), "unknown_market_file_adapter")
     published = adapter == PUBLIC_CSV
@@ -82,13 +84,18 @@ def _csv_rows(body: bytes, day: date, adapter: str) -> Iterator[tuple[str, str, 
     require(
         header is not None
         and len(set(header)) == len(header)
-        and {market_field, "종목코드", *fields.values()} <= set(header)
+        and {"종목코드", *fields.values()} <= set(header)
+        and (market_field in header or (not published and bound_market is not None))
         and (not published or date_field in header),
         "market_csv_schema",
     )
     # Official all-market single-session downloads can omit the date column. The
     # Source Owner's independently pinned grant then binds the file to that session.
     assert header is not None
+    if bound_market is not None and market_field not in header:
+        # Current KRX single-market layouts differ by the KOSDAQ department field.
+        # This only guards against swapped files. A pinned UI receipt is still required.
+        require(("소속부" in header) == (bound_market == "KOSDAQ"), "official_market_layout")
     bound_date = date_field in header
     for index, row in enumerate(csv_rows, 1):
         require(index <= 6000 and None not in row, "market_csv_row_bound")
@@ -99,7 +106,7 @@ def _csv_rows(body: bytes, day: date, adapter: str) -> Iterator[tuple[str, str, 
                 in (day.isoformat(), day.strftime("%Y%m%d"), day.strftime("%Y/%m/%d")),
                 "market_file_date_mismatch",
             )
-        yield row[market_field], row["종목코드"], row
+        yield row.get(market_field, bound_market or ""), row["종목코드"], row
 
 
 def _prices(row: dict[str, str], adapter: str) -> dict[str, int | None]:
@@ -130,6 +137,27 @@ def parse_day(body: bytes, day: date, adapter: str) -> dict[str, dict[str, int |
         require(ticker not in result, "market_file_duplicate_symbol")
         result[ticker] = _prices(row, adapter)
     require(bool(result), "market_file_peer_rows_missing")
+    return result
+
+
+def parse_official_market(body: bytes, day: date, market: str) -> dict[str, dict[str, int | None]]:
+    """Validate the complete export, not just the comparison pilot's eight peers."""
+    require(market in {"KOSPI", "KOSDAQ"}, "official_market_required")
+    result = {}
+    for label, ticker, row in _csv_rows(body, day, OFFICIAL_CSV, bound_market=market):
+        require(label == market, "official_market_mismatch")
+        require(re.fullmatch(r"[A-Z0-9]{6}", ticker) is not None, "invalid_official_ticker")
+        require(ticker not in result, "market_file_duplicate_symbol")
+        values = _prices(row, OFFICIAL_CSV)
+        require(
+            all(v is not None and v < 2**63 for v in values.values()),
+            "official_incomplete_or_oversize_price",
+        )
+        require(
+            (values["volume"] == 0) == (values["trading_value"] == 0),
+            "official_volume_turnover_mismatch",
+        )
+        result[ticker] = values
     return result
 
 

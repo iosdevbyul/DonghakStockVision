@@ -10,13 +10,25 @@ from typing import Any
 from donghak_stock_vision.backtest.validation import require
 from donghak_stock_vision.storage.operational_market import _private
 
-SOURCES = {"legacy", "continuation", "additional", "public_daily", "krx_operational"}
-DEFINITION = """CASE p.source
+SOURCES = {
+    "legacy",
+    "continuation",
+    "additional",
+    "official_daily",
+    "public_daily",
+    "krx_operational",
+}
+KRX_WHOLE = "KRX unadjusted regular-session OHLC; all-session KRX volume and turnover"
+DEFINITION = f"""CASE p.source
    WHEN 'aikstockdata_daily' THEN 'FSC daily report; session and adjustment unspecified'
    WHEN 'aikstockdata_history' THEN 'FSC per-symbol history; session unspecified'
    WHEN 'aikstockdata_hf' THEN 'FSC close and volume export; unadjusted, session unspecified'
    WHEN 'cashlogy_csv' THEN 'FSC vendor bars; unadjusted, session unspecified'
    WHEN 'machinelearner_csv' THEN 'Machine Learner bars; adjustment and session unspecified'
+   WHEN 'krx_manual_whole_market_csv'
+     THEN '{KRX_WHOLE}'
+   WHEN 'krx_public_csv_kosdaq_global'
+     THEN 'KRX KOSDAQ GLOBAL only; regular-session OHLC; all-session volume and turnover'
    ELSE 'Unspecified source definition' END"""
 
 
