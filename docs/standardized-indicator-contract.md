@@ -34,3 +34,12 @@ This is a calculation contract, **not** a trained model, performance improvement
 or change to the current forecasting registration. Any use for fitting/inference
 must bind the new version and use a matched feature pipeline; no active model
 promotion, target change, or scheduler change is implied.
+
+The existing R16 57-position signal path can now explicitly select
+`r16_causal_signal_groups_wilder_sma_seed_v2` through
+`predictive_signals.path(..., feature_version=...)` and
+`signal_discovery_fit.frames(..., feature_version=...)`. The original default
+path and pins are preserved, the 11 path/liquidity/peer values are unchanged,
+and mixed feature-version peer panels are rejected. Newly fitted models and
+their forecast artifacts must bind the selected feature version; an existing
+v1 checkpoint is not a valid v2 model.

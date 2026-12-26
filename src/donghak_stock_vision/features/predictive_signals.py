@@ -10,9 +10,10 @@ from donghak_stock_vision.backtest.validation import require
 from donghak_stock_vision.data.learning import digest
 from donghak_stock_vision.data.schema import DailyBar
 from donghak_stock_vision.features.engine import check_segment
-from donghak_stock_vision.features.research import FEATURES_V2, vector
+from donghak_stock_vision.features.research import FEATURES_V2, standard_vector, vector
 
 VERSION = "r16_causal_signal_groups_v1"
+STANDARD_SIGNAL_VERSION = "r16_causal_signal_groups_wilder_sma_seed_v2"
 GROUPS = {
     "path_risk": (
         "downside_energy_share",
@@ -43,6 +44,7 @@ class Path:
     moves: tuple[float, ...]
     pin: str
     available: datetime
+    feature_version: str = VERSION
 
 
 def path(
@@ -52,6 +54,7 @@ def path(
     as_of: datetime,
     *,
     input_pin: str | None = None,
+    feature_version: str = VERSION,
 ) -> Path:
     require(
         len(history) >= 35
@@ -61,7 +64,9 @@ def path(
         ),
         "r16_feature_temporal_scope",
     )
-    original = vector(history, snapshot, as_of)
+    require(feature_version in (VERSION, STANDARD_SIGNAL_VERSION), "r16_feature_version")
+    calculate = standard_vector if feature_version == STANDARD_SIGNAL_VERSION else vector
+    original = calculate(history, snapshot, as_of)
     recent = history[-21:]
     check_segment(recent, snapshot)
     bars = recent[1:]
@@ -96,6 +101,7 @@ def path(
         moves,
         input_pin or digest([b.to_dict() for b in history]),
         max(b.collected_at for b in history),
+        feature_version,
     )
 
 
@@ -103,6 +109,12 @@ def peer_panel(paths: dict[str, Path], as_of: datetime) -> dict[str, dict[str, A
     panel = {ticker: item for ticker, item in paths.items() if item.available <= as_of}
     if len(panel) <= MIN_PEERS:
         return {}
+    versions = {item.feature_version for item in panel.values()}
+    require(
+        len(versions) == 1 and versions <= {VERSION, STANDARD_SIGNAL_VERSION},
+        "r16_mixed_feature_versions",
+    )
+    version = next(iter(versions))
     result = {}
     names = sorted(panel)
     for ticker, item in panel.items():
@@ -126,11 +138,13 @@ def peer_panel(paths: dict[str, Path], as_of: datetime) -> dict[str, dict[str, A
             )
         )
         require(all(math.isfinite(v) for v in values), "r16_nonfinite_features")
-        pin = digest([VERSION, ticker, [(t, panel[t].pin) for t in names], values])
+        pin = digest([version, ticker, [(t, panel[t].pin) for t in names], values])
         result[ticker] = dict(
             values=values,
             pin=pin,
             peers=len(peers),
             available=max(v.available for v in panel.values()).isoformat(),
         )
+        if version == STANDARD_SIGNAL_VERSION:
+            result[ticker]["feature_version"] = version
     return result

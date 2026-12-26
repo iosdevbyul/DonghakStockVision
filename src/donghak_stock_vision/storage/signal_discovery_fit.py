@@ -32,7 +32,12 @@ def frames(
     price: Prices,
     data: dict[str, Any],
     scope: str,
+    *,
+    feature_version: str = signals.VERSION,
 ) -> Iterator[tuple[int, str, dict[str, dict[str, Any]], dict[str, str]]]:
+    require(
+        feature_version in (signals.VERSION, signals.STANDARD_SIGNAL_VERSION), "r16_feature_version"
+    )
     days, tickers = data["days"][scope], data["tickers"][scope]
     histories: dict[str, deque[DailyBar]] = {t: deque(maxlen=63) for t in tickers}
     canonical_bars: dict[str, deque[str]] = {t: deque(maxlen=63) for t in tickers}
@@ -63,6 +68,7 @@ def frames(
                     snapshot,
                     day,
                     max(row.collected_at for row in history),
+                    feature_version=feature_version,
                     input_pin=hashlib.sha256(
                         ("[" + ",".join(canonical_bars[ticker]) + "]").encode()
                     ).hexdigest(),

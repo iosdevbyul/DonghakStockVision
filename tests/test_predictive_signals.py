@@ -120,3 +120,39 @@ def test_r16_reuses_durable_forecasts_and_adds_outcome_exclusion_reason(tmp_path
         released(j, price, "a", days[3], detailed=True)
         assert rows_for(j, "evaluation", 1)[0]["reason"] == "missing_price_session"
         assert rows_for(j, "selection", 1) == []
+
+
+def test_explicit_standard_signal_path_preserves_legacy_and_version_pins() -> None:
+    from dataclasses import replace
+
+    bars = make_bars()
+    snap = dict(
+        quality={"coverage": {}, "sessions": [b.trading_date.isoformat() for b in bars]},
+        session_basis="verified_sessions",
+        unavailable_dates={},
+    )
+    day = bars[-1].trading_date.isoformat()
+    at = bars[-1].collected_at
+    legacy = features.path(bars, snap, day, at)
+    assert legacy == features.path(bars, snap, day, at, feature_version=features.VERSION)
+    standard = features.path(bars, snap, day, at, feature_version=features.STANDARD_SIGNAL_VERSION)
+    assert standard.feature_version == features.STANDARD_SIGNAL_VERSION
+    assert legacy.legacy != standard.legacy
+    assert legacy.signals == standard.signals and legacy.moves == standard.moves
+    assert legacy.pin == standard.pin  # raw input identity, not the feature pin
+    with pytest.raises(ValueError, match="feature_version"):
+        features.path(bars, snap, day, at, feature_version="unknown")
+    legacy_panel = {str(i): replace(legacy, pin=str(i)) for i in range(6)}
+    standard_panel = {str(i): replace(standard, pin=str(i)) for i in range(6)}
+    old = features.peer_panel(legacy_panel, at)
+    new = features.peer_panel(standard_panel, at)
+    assert set(old) == set(new)
+    assert all(
+        len(new[k]["values"]) == 57
+        and old[k]["values"][-11:] == new[k]["values"][-11:]
+        and old[k]["pin"] != new[k]["pin"]
+        and new[k]["feature_version"] == features.STANDARD_SIGNAL_VERSION
+        for k in new
+    )
+    with pytest.raises(ValueError, match="mixed_feature_versions"):
+        features.peer_panel(legacy_panel | {"0": standard}, at)
