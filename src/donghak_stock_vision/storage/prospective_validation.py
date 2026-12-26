@@ -1,14 +1,12 @@
 """Preregister and inspect the fixed R12/R17 paired H1 evaluation window."""
 
-import hashlib
 from collections import Counter
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from donghak_stock_vision.backtest.data import FrozenJSON
-from donghak_stock_vision.backtest.validation import fields, require, sha
+from donghak_stock_vision.backtest.validation import fields, require
 from donghak_stock_vision.data.direction_shadow import entry_deadline
 from donghak_stock_vision.data.learning import digest, timestamp
 from donghak_stock_vision.data.schema import SEOUL
@@ -17,8 +15,10 @@ from donghak_stock_vision.storage import challenger_shadow as challenger
 from donghak_stock_vision.storage import direction_shadow as r12
 from donghak_stock_vision.storage import signal_confirmation_source as confirmation
 from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
+from donghak_stock_vision.storage.calendar_closures import (
+    apply_reviewed_closures as _apply_closures,
+)
 from donghak_stock_vision.storage.distribution_experience_report import interval
-from donghak_stock_vision.storage.krx_authorization import bounded
 from donghak_stock_vision.storage.krx_backfill import read_pin, write_new
 from donghak_stock_vision.storage.shadow_prediction import _calendar
 
@@ -27,52 +27,6 @@ WINDOW = 80
 MIN_ANCHORS = 20
 MIN_CLASS = 10
 MIN_COVERAGE = 0.8
-
-
-def _apply_closures(calendar: dict[str, str], reference: tuple[Path, Path]) -> str:
-    document, pin_path = reference
-    require(document.parent != pin_path.parent, "r20_independent_closure_pin_required")
-    pin = read_pin(pin_path)
-    reviewed = fields(pinned_document(document, pin, 128 * 1024), "version closures documents")
-    require(
-        reviewed["version"] == "reviewed_cash_market_closures_v1", "r20_closure_evidence_version"
-    )
-    sources = reviewed["documents"]
-    require(type(sources) is dict and 1 <= len(sources) <= 8, "r20_closure_sources_bound")
-    hosts = {}
-    for key, item in sources.items():
-        spec = fields(item, "url raw sha256")
-        url = urlsplit(spec["url"])
-        raw = Path(spec["raw"])
-        require(
-            url.scheme == "https"
-            and url.hostname in {"kind.krx.co.kr", "regulation.krx.co.kr", "www.kasa.go.kr"}
-            and not url.username
-            and not url.password
-            and raw.is_absolute()
-            and raw.resolve() == raw,
-            "r20_official_closure_source_required",
-        )
-        require(
-            hashlib.sha256(bounded(raw, 4 * 1024**2)).hexdigest() == sha(spec["sha256"]),
-            "r20_closure_source_hash_mismatch",
-        )
-        hosts[key] = url.hostname
-    closures = reviewed["closures"]
-    require(type(closures) is dict and 1 <= len(closures) <= 32, "r20_closure_dates_bound")
-    for day, source_keys in closures.items():
-        require(
-            calendar.get(day) in ("session", "holiday")
-            and type(source_keys) is list
-            and all(key in hosts for key in source_keys)
-            and (
-                "kind.krx.co.kr" in {hosts[key] for key in source_keys}
-                or {"regulation.krx.co.kr", "www.kasa.go.kr"} <= {hosts[key] for key in source_keys}
-            ),
-            "r20_closure_day_or_authority",
-        )
-        calendar[day] = "holiday"
-    return pin
 
 
 def register(

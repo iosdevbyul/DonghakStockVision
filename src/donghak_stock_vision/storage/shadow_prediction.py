@@ -58,6 +58,18 @@ def _calendar(d: dict[str, Any], *, maximum_months: int = 3) -> tuple[dict[str, 
         require(not days.keys() & month.to_dict()["days"].keys(), "shadow_calendar_overlap")
         days.update(month.to_dict()["days"])
         pins.append(month.identifier)
+    if "calendar_closures" in d:
+        from donghak_stock_vision.storage.calendar_closures import apply_reviewed_closures
+
+        require(d.get("version") == "direction_shadow_request_v3", "shadow_closure_request_version")
+        ref = fields(d["calendar_closures"], "document pin_file")
+        pins.append(
+            apply_reviewed_closures(
+                days,
+                (Path(ref["document"]), Path(ref["pin_file"])),
+                allow_outside_range=True,
+            )
+        )
     return days, digest(sorted(pins))
 
 
