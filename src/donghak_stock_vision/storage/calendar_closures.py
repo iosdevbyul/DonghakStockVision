@@ -6,9 +6,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from donghak_stock_vision.backtest.validation import fields, require, sha
-from donghak_stock_vision.storage.adaptive_experience_source import pinned_document
 from donghak_stock_vision.storage.krx_authorization import bounded
 from donghak_stock_vision.storage.krx_backfill import read_pin
+from donghak_stock_vision.storage.pinned_document import pinned_document
 
 
 def apply_reviewed_closures(
