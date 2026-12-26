@@ -157,3 +157,78 @@ def vector(history: list[DailyBar], snapshot: dict[str, Any], as_of: datetime) -
         "research_feature_shape_or_finiteness",
     )
     return values
+
+
+# Existing checkpoints deliberately retain VERSION/vector; an incompatible
+# indicator definition must never be fed into the same fitted feature contract.
+STANDARD_VERSION = "causal_daily_closed_observed_periods_wilder_sma_seed_v3"
+STANDARD_REPLACED = (
+    "ema12_gap",
+    "ema26_gap",
+    "ma_distance",
+    "rsi14",
+    "macd",
+    "macd_signal",
+    "macd_histogram",
+    "atr14",
+)
+
+
+def _seeded_average(values: list[float], period: int, alpha: float) -> list[float]:
+    """SMA seed, then causal exponential recurrence; output starts at period-1."""
+    require(len(values) >= period > 0, "standard_indicator_warmup")
+    result = [st.fmean(values[:period])]
+    for value in values[period:]:
+        result.append(result[-1] + alpha * (value - result[-1]))
+    return result
+
+
+def standard_indicators(history: list[DailyBar]) -> dict[str, float]:
+    """Eight standardized replacements on the same fixed 35 observed bars.
+
+    RSI uses close-price changes and Wilder 14 smoothing (0..1; flat=0.5).
+    ATR uses Wilder 14 smoothing of true range, divided by current close.
+    EMA12/26 and the EMA9 MACD signal use SMA seeds; MACD is normalized by
+    current close as in v2. The 35-bar bounded seed is explicit, not an
+    assertion of equivalence with a chart initialized on longer histories.
+    This helper is used only after the existing vector's temporal/quality check.
+    """
+    require(len(history) >= 35, "standard_indicator_warmup")
+    daily = history[-35:]
+    close = [float(b.close) for b in daily]
+    last = close[-1]
+    deltas = [b - a for a, b in zip(close, close[1:], strict=False)]
+    gain = _seeded_average([max(0.0, d) for d in deltas], 14, 1 / 14)[-1]
+    loss = _seeded_average([max(0.0, -d) for d in deltas], 14, 1 / 14)[-1]
+    tr = [
+        float(max(b.high - b.low, abs(b.high - a.close), abs(b.low - a.close)))
+        for a, b in zip(daily, daily[1:], strict=False)
+    ]
+    atr = _seeded_average(tr, 14, 1 / 14)[-1]
+    fast = _seeded_average(close, 12, 2 / 13)
+    slow = _seeded_average(close, 26, 2 / 27)
+    macd = [a - b for a, b in zip(fast[14:], slow, strict=True)]
+    signal = _seeded_average(macd, 9, 2 / 10)[-1]
+    return {
+        "ema12_gap": last / fast[-1] - 1,
+        "ema26_gap": last / slow[-1] - 1,
+        "ma_distance": fast[-1] / slow[-1] - 1,
+        "rsi14": gain / (gain + loss) if gain + loss else 0.5,
+        "macd": macd[-1] / last,
+        "macd_signal": signal / last,
+        "macd_histogram": (macd[-1] - signal) / last,
+        "atr14": atr / last,
+    }
+
+
+def standard_vector(
+    history: list[DailyBar], snapshot: dict[str, Any], as_of: datetime
+) -> tuple[float, ...]:
+    """Explicit v3 computation; never implicitly selected by v2 consumers."""
+    legacy = vector(history, snapshot, as_of)
+    replacements = standard_indicators(history)
+    result = tuple(
+        replacements.get(name, value) for name, value in zip(FEATURES_V2, legacy, strict=True)
+    )
+    require(all(math.isfinite(v) for v in result), "standard_indicator_nonfinite")
+    return result
