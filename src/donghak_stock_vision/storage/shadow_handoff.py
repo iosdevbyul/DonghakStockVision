@@ -685,6 +685,25 @@ def _rolling_challenger(
         return dict(state="BLOCKED", reason=_r12_reason(error))
 
 
+def _forecast_calendar_request(
+    template: dict[str, Any], policy: dict[str, Any], at: datetime
+) -> dict[str, Any]:
+    """Include forecast-only verified months independent of collection permission."""
+    month = at.astimezone(SEOUL).year * 12 + at.astimezone(SEOUL).month
+    calendar_candidates: dict[int, dict[str, Any]] = {}
+    for item in template["calendars"] + policy["calendars"]:
+        params = document(item["source"])["params"]
+        key = int(params["selYear"]) * 12 + int(params["selMonth"])
+        if month - 4 <= key <= month + 1:
+            if (
+                key in calendar_candidates
+                and calendar_candidates[key]["normalized_pin"] != item["normalized_pin"]
+            ):
+                require(item in policy["calendars"], "handoff_calendar_conflict")
+            calendar_candidates[key] = item
+    return template | dict(calendars=[calendar_candidates[k] for k in sorted(calendar_candidates)])
+
+
 def _rolling_forecast(
     config: SchedulerConfig,
     options: dict[str, Any],
@@ -704,19 +723,7 @@ def _rolling_forecast(
         "handoff_operational_owner_mismatch",
     )
     policy = _policy(config)
-    month = at.astimezone(SEOUL).year * 12 + at.astimezone(SEOUL).month
-    calendar_candidates: dict[int, dict[str, Any]] = {}
-    for item in template["calendars"] + policy["calendars"]:
-        params = document(item["source"])["params"]
-        key = int(params["selYear"]) * 12 + int(params["selMonth"])
-        if month - 4 <= key <= month + 1:
-            if (
-                key in calendar_candidates
-                and calendar_candidates[key]["normalized_pin"] != item["normalized_pin"]
-            ):
-                require(item in policy["calendars"], "handoff_calendar_conflict")
-            calendar_candidates[key] = item
-    d = template | dict(calendars=[calendar_candidates[k] for k in sorted(calendar_candidates)])
+    d = _forecast_calendar_request(template, policy, at)
     days, _ = _calendar(d, maximum_months=6)
     require(at.astimezone(SEOUL).date().isoformat() in days, "handoff_r12_calendar_not_current")
     history = sorted(

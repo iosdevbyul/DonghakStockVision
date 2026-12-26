@@ -5,7 +5,6 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from donghak_stock_vision.backtest.data import FrozenJSON
 from donghak_stock_vision.backtest.validation import fields, require, sha
 from donghak_stock_vision.data.learning import Sample, digest
 from donghak_stock_vision.data.schema import SEOUL, DailyBar
@@ -20,6 +19,7 @@ from donghak_stock_vision.storage.failure_feedback_source import (
     samples,
     source_owner,
 )
+from donghak_stock_vision.storage.pinned_document import pinned_document as pinned_document
 from donghak_stock_vision.storage.shadow_prediction import _calendar
 
 VERSION = "r15_adaptive_experience_v1"
@@ -167,21 +167,6 @@ def original_bank(plan: dict[str, Any], request: dict[str, Any]) -> dict[str, An
         evaluation_tickers=owner["heldout_tickers"],
         panels=panels,
     )
-
-
-def pinned_document(path: Path, pin: str, maximum: int) -> dict[str, Any]:
-    require(
-        path.is_absolute()
-        and path.resolve() == path
-        and path.is_file()
-        and path.stat().st_mode & 0o077 == 0
-        and path.stat().st_nlink == 1
-        and 0 < path.stat().st_size <= maximum,
-        "r15_private_document_bound",
-    )
-    doc = FrozenJSON(path.read_text())
-    require(doc.identifier == pin, "r15_document_pin")
-    return doc.to_dict()
 
 
 def inspect(request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:

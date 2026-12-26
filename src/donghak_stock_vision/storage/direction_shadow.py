@@ -336,7 +336,8 @@ def _request(d: dict[str, Any], reg: dict[str, Any]) -> None:
     fields(
         d,
         "version registration registration_pin_file research protocol "
-        "operational context_window input_trading_date calendars mode",
+        "operational context_window input_trading_date calendars mode"
+        + (" calendar_closures" if "calendar_closures" in d else ""),
     )
     require(
         d["version"] == "direction_shadow_request_v3"
