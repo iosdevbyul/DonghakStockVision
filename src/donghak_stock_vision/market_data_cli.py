@@ -40,6 +40,20 @@ def add_commands(sub: Any) -> None:
         if name == "compare":
             cmd.add_argument("--krx-root", type=Path, required=True)
             cmd.add_argument("--record", action="store_true")
+    trendline = views.add_parser(
+        "trendline-candidates", help="read-only unqualified trendline and SMA20 candidates"
+    )
+    trendline.add_argument("--official-db", type=Path, required=True)
+    trendline.add_argument("--start", type=date.fromisoformat, required=True)
+    trendline.add_argument("--end", type=date.fromisoformat, required=True)
+    trendline.add_argument(
+        "--calendar",
+        action="append",
+        required=True,
+        nargs=3,
+        type=Path,
+        metavar=("KIND_RAW", "KIND_SOURCE", "INDEPENDENT_PIN"),
+    )
     migration = views.add_parser("migration-status")
     migration.add_argument("--root", type=Path, required=True)
     migration.add_argument("--krx-root", type=Path, required=True)
@@ -293,6 +307,17 @@ def _market_files(args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.market_view == "trendline-candidates":
+        from donghak_stock_vision.storage.trendline_candidates import scan
+
+        candidate_report = scan(
+            args.official_db,
+            args.start,
+            args.end,
+            [tuple(ref) for ref in args.calendar],
+        )
+        print(json.dumps(candidate_report, ensure_ascii=False, allow_nan=False))
+        return 0
     if args.market_view == "official-inbox":
         from donghak_stock_vision.storage.official_intake import preview
 
