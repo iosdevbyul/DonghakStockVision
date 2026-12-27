@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from donghak_stock_vision.signals.fundamental_screen import screen
 from donghak_stock_vision.fundamental_screen_cli import main
+from donghak_stock_vision.signals.fundamental_screen import screen
 
 ASOF = "2026-12-24T18:00:00+09:00"
 
