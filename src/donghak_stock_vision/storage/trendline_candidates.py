@@ -180,6 +180,7 @@ def scan(
         names: dict[str, str | None] = {}
         sources: dict[int, tuple[str, str]] = {}
         per_day: Counter[date] = Counter()
+        valid_per_day: Counter[date] = Counter()
         roster: set[str] = set()
         for ticker, stamp, payload, name, status, raw_id in records:
             day = date.fromisoformat(stamp)
@@ -205,6 +206,8 @@ def scan(
             )
             by_ticker.setdefault(ticker, {})[day] = parsed
             per_day[day] += 1
+            if parsed is not None:
+                valid_per_day[day] += 1
             if day == latest:
                 names[ticker] = name
                 roster.add(ticker)
@@ -212,6 +215,25 @@ def scan(
         report["latest_market_rows"] = per_day[latest]
         report["missing_market_sessions"] = [
             x.isoformat() for x in dates if per_day[x] < MIN_MARKET_ROWS
+        ]
+        # Diagnostic coverage only. Keep the established market-row threshold
+        # and candidate calculation unchanged, even when some bars are invalid.
+        report["market_session_coverage"] = [
+            {
+                "trading_date": day.isoformat(),
+                "observed_rows": per_day[day],
+                "valid_ohlcv_rows": valid_per_day[day],
+                "invalid_ohlcv_rows": per_day[day] - valid_per_day[day],
+                "minimum_market_rows": MIN_MARKET_ROWS,
+                "row_status": (
+                    "missing"
+                    if not per_day[day]
+                    else "partial"
+                    if per_day[day] < MIN_MARKET_ROWS
+                    else "minimum_met"
+                ),
+            }
+            for day in dates
         ]
         if per_day[latest] < MIN_MARKET_ROWS:
             report["status"] = "latest_market_session_incomplete"
