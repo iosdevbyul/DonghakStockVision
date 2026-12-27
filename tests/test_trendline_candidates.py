@@ -152,3 +152,56 @@ def test_scan_latest_missing_hash_and_cli(
         db.execute("UPDATE raw_pages SET sha256='wrong' WHERE id=0")
     with pytest.raises(ValueError, match="unverified_official_raw_source"):
         scan(path, values[0].day, values[-1].day, [], today=date(2026, 12, 27))
+
+
+def test_session_coverage_distinguishes_missing_partial_invalid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = bars()[:4]
+    path = tmp_path / "coverage.sqlite3"
+    database(path, values)
+    monkeypatch.setattr(module, "MIN_MARKET_ROWS", 2)
+    monkeypatch.setattr(module, "sessions", lambda *_: {bar.day: "a" * 64 for bar in values})
+    with sqlite3.connect(path) as db:
+        absent = values[2].day.isoformat()
+        db.execute("DELETE FROM market_observations WHERE trading_date=?", (absent,))
+        for bar, invalid in ((values[0], False), (values[3], True)):
+            stamp = bar.day.isoformat()
+            raw = db.execute(
+                "SELECT payload, primary_raw_id FROM market_observations WHERE trading_date=?",
+                (stamp,),
+            ).fetchone()
+            assert raw is not None
+            payload, raw_id = raw
+            item = json.loads(payload)
+            item["ticker"] = "000002"
+            if invalid:
+                item["volume"] = 0
+            db.execute(
+                "INSERT INTO market_observations VALUES(?,?,?,?,?,?,?)",
+                (
+                    "KOSPI",
+                    "000002",
+                    stamp,
+                    json.dumps(item),
+                    "fixture2",
+                    "structurally_valid_unqualified",
+                    raw_id,
+                ),
+            )
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    result = scan(path, values[0].day, values[-1].day, [], today=date(2026, 12, 27))
+    rows = result["market_session_coverage"]
+    assert [x["row_status"] for x in rows] == ["minimum_met", "partial", "missing", "minimum_met"]
+    assert [x["observed_rows"] for x in rows] == [2, 1, 0, 2]
+    assert [x["valid_ohlcv_rows"] for x in rows] == [2, 1, 0, 1]
+    assert [x["invalid_ohlcv_rows"] for x in rows] == [0, 0, 0, 1]
+    assert result["missing_market_sessions"] == [
+        values[1].day.isoformat(),
+        values[2].day.isoformat(),
+    ]
+    assert result["latest_market_rows"] == 2
+    assert result["status"] == "insufficient_market_history"
+    assert not result["forward_signal_eligible"] and not result["model_promotion_eligible"]
+    assert not result["candidates"]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before
