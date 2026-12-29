@@ -134,11 +134,27 @@ def folds(snapshot: dict[str, Any], split: ExplicitResearchSplit) -> tuple[Fold,
     )
 
 
-def readiness(samples: list[Sample], windows: tuple[Fold, ...]) -> dict[str, Any]:
+def readiness(
+    samples: list[Sample],
+    windows: tuple[Fold, ...],
+    *,
+    historical: bool = False,
+    heldout_symbols: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Count the common eligible population, not embargo or heldout validation rows."""
     checked = []
     failures = []
     for i, fold in enumerate(windows):
         train, test, purged = purged_fold(samples, fold, "up")
+        if historical:
+            historical_train = [
+                s for s in train if s.label_end is not None and s.label_end <= fold.training.end
+            ]
+            purged += len(train) - len(historical_train)
+            train = historical_train
+        if heldout_symbols:
+            test = [s for s in test if s.ticker not in heldout_symbols]
+        # A heldout-stock candidate can further restrict training at execution.
         c = {"train": counts(train), "validation": counts(test)}
         for name, min_dates, min_rows in (("train", 252, 1000), ("validation", 40, 200)):
             if (

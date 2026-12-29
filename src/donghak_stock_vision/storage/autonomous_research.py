@@ -213,7 +213,12 @@ def prepare(d: dict[str, Any], root: Path, pins: Path) -> FrozenJSON:
             returns=changes,
             sample_pin=digest([s.to_dict() for s in train]),
             confirmation_pin=digest([s.to_dict() for s in held]),
-            readiness=readiness(samples, goal_windows),
+            readiness=readiness(
+                train + held,
+                goal_windows,
+                historical=historical,
+                heldout_symbols=frozenset(spec["heldout_tickers"]) if multi else frozenset(),
+            ),
             excluded=excluded,
             training_rows=len(train),
             confirmation_rows=len(held),
